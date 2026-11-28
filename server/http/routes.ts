@@ -1,3 +1,4 @@
+import { ApiError } from "../api/v1/http/errors";
 import { healthHandler } from "../runtime/health";
 import { renderCallAgent } from "../calls/variables";
 import { recordingTwiml, type CallRecordings } from "../recordings/service";
@@ -158,6 +159,10 @@ const onError = (
         .map((i) => `${i.path.join(".")}: ${i.message}`)
         .join("; "),
     });
+    return;
+  }
+  if (error instanceof ApiError) {
+    res.set(error.headers).status(error.statusCode).json({ error: error.message });
     return;
   }
   if (error instanceof HttpError) {

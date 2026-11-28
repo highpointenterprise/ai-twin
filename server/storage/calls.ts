@@ -89,6 +89,7 @@ export class MongoCallRepository {
       this.calls.createIndex({ createdAt: -1, sid: -1 }),
       this.calls.createIndex({ assistantId: 1, createdAt: -1, sid: -1 }),
       this.calls.createIndex({ status: 1, createdAt: -1, sid: -1 }),
+      this.calls.createIndex({ status: 1, reconcileAfter: 1, updatedAt: 1 }),
       this.calls.createIndex({ parentCallSid: 1 }, { sparse: true }),
       this.calls.createIndex({ requestId: 1 }, { unique: true, sparse: true }),
       this.calls.createIndex({ storagePending: 1, storageDispatchedAt: 1, endedAt: 1, sid: 1 }, { partialFilterExpression: { storagePending: true } }),
