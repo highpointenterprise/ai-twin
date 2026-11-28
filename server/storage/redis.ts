@@ -219,6 +219,14 @@ export class ArtifactQueue {
   async enqueue(sid: string, revision = "final", delay = 0): Promise<void> {
     if (!Number.isSafeInteger(delay) || delay < 0) throw new Error("Invalid artifact job delay.");
     const jobId = createHash("sha256").update(`${sid}\0${revision}`).digest("hex");
+    const existing = await this.queue.getJob(jobId);
+    if (existing) {
+      if (existing.failedReason === "job stalled more than allowable limit" && existing.attemptsStarted < 17 && await existing.getState() === "failed") {
+        try { await existing.retry("failed"); }
+        catch (error) { if (await existing.getState() === "failed") throw error; }
+      }
+      return;
+    }
     await this.queue.add("archive", { sid, revision }, { jobId, delay });
   }
   async retryFailed(sid: string, revision = "final"): Promise<boolean> {

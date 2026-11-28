@@ -77,8 +77,16 @@ jobs:
         run: |
           set -euo pipefail
           aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-          docker pull public.ecr.aws/docker/library/node:24-bookworm-slim
-          docker tag public.ecr.aws/docker/library/node:24-bookworm-slim node:24-bookworm-slim
+          BASE_IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:node24-base-$(date -u +%Y%m)"
+          if ! docker pull "$BASE_IMAGE"; then
+            if ! docker pull node:24-bookworm-slim; then
+              docker pull public.ecr.aws/docker/library/node:24-bookworm-slim
+              docker tag public.ecr.aws/docker/library/node:24-bookworm-slim node:24-bookworm-slim
+            fi
+            docker tag node:24-bookworm-slim "$BASE_IMAGE"
+            docker push "$BASE_IMAGE"
+          fi
+          docker tag "$BASE_IMAGE" node:24-bookworm-slim
           IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:$GITHUB_SHA"
           docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -f server/Dockerfile -t "$IMAGE" .
           docker push "$IMAGE"
