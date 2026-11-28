@@ -26,6 +26,15 @@ export async function reconcileEndedCalls(deps: {
       if (row.requestId) await deps.state.release(row.requestId);
       await deps.state.removeLiveCall(row.sid);
       await deps.registry.flush();
+      const timestamps: Record<string, string> = {};
+      for (const name of ["startedAt", "endedAt"] as const) {
+        const value = usage[name];
+        if (value && Number.isFinite(Date.parse(value))) timestamps[name] = value;
+      }
+      if (Object.keys(timestamps).length) {
+        await deps.db.collection("calls").updateOne({ _id: row._id }, { $set: timestamps });
+        await deps.registry.load(row.sid);
+      }
       await deps.traces.flush();
       await deps.finalize(row.sid);
     } catch {

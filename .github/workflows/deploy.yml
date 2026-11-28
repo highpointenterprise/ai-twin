@@ -56,7 +56,7 @@ jobs:
     needs: check
     if: github.repository == 'highpointenterprise/ai-twin' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     permissions:
       contents: read
       id-token: write
@@ -105,6 +105,17 @@ jobs:
         run: node .github/scripts/prepare-task.mjs "$TASK_FILE"
         env:
           TASK_FILE: ${{ steps.release.outputs.task-definition }}
+      - name: Load deployment control credential
+        id: access
+        shell: bash
+        run: |
+          set -euo pipefail
+          DRAIN_TOKEN=$(aws secretsmanager get-secret-value --secret-id ai-twin/deployment-api-secret --query SecretString --output text)
+          test "${#DRAIN_TOKEN}" -ge 32
+          printf '::add-mask::%s\n' "$DRAIN_TOKEN"
+          printf 'DEPLOYMENT_API_SECRET=%s\n' "$DRAIN_TOKEN" >> "$GITHUB_ENV"
+      - name: Pause queue and wait for active calls
+        run: node .github/scripts/deployment-gate.mjs drain
       - name: Deploy and wait for health checks
         uses: aws-actions/amazon-ecs-deploy-task-definition@a00d4d57ac0de1a99b39fe469f3d898d38717c2b
         with:
@@ -124,3 +135,6 @@ jobs:
           assert.equal(health.revision, process.env.GITHUB_SHA, 'Live revision does not match this release');
           console.log(`Live backend: ${health.revision}`);
           JS
+      - name: Resume queue on healthy backend
+        if: always() && steps.access.outcome == 'success'
+        run: node .github/scripts/deployment-gate.mjs resume

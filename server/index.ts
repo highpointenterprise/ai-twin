@@ -51,13 +51,14 @@ async function main() {
         const tenant = mongo.db(env.WORKSPACE_DATABASE_FORMAT === "compact"
           ? workspaceIdentity(workspace.userId, { ...process.env, MONGODB_DATABASE: env.MONGODB_DATABASE }).database
           : workspace.database);
-        const [queued, pending, recordings, webhooks] = await Promise.all([
+        const [queued, pending, recordings, webhooks, interrupted] = await Promise.all([
           tenant.collection("call_requests").findOne({ phase: { $in: ["queued", "scheduled", "dialing"] } }),
           tenant.collection("calls").findOne({ storagePending: true }),
           tenant.collection("recording_requests").findOne({ state: { $in: ["requested", "starting", "started", "processing"] } }),
           tenant.collection("server_event_deliveries").findOne({ userId: workspace.userId, state: { $in: ["pending", "delivering"] } }),
+          tenant.collection("calls").findOne({ status: { $nin: ["completed", "failed"] }, updatedAt: { $lt: Date.now() - 120_000 } }),
         ]);
-        if (!closing && (queued || pending || recordings || webhooks)) {
+        if (!closing && (queued || pending || recordings || webhooks || interrupted)) {
           try { await pool.get(workspace.userId, false); }
           catch { console.error("workspace.recovery_deferred"); }
         }

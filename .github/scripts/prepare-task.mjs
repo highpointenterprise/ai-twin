@@ -9,6 +9,8 @@ if (!settings.has('GLOBAL_CALL_LIMIT')) {
     DIAL_PARALLELISM: '1', TTS_CONCURRENCY_LIMIT: '5', MAX_WORKSPACE_WORKERS: '4', MAX_QUEUED_CALLS: '100000', ARTIFACT_CONCURRENCY: '1' })) settings.set(key, value);
 }
 settings.set('GLOBAL_REDIS_PREFIX', settings.get('GLOBAL_REDIS_PREFIX') ?? settings.get('REDIS_PREFIX') ?? 'ai-twin');
+settings.set('TASK_CPU_VCPU', String(Number(task.cpu) / 1024));
+settings.set('TASK_MEMORY_MB', String(Number(task.memory)));
 server.environment = [...settings].map(([name, value]) => ({ name, value }));
 server.secrets = (server.secrets ?? []).filter(s => s.name !== 'DEPLOYMENT_API_SECRET');
 server.secrets.push({ name: 'DEPLOYMENT_API_SECRET', valueFrom: 'arn:aws:secretsmanager:us-east-2:816122929057:secret:ai-twin/deployment-api-secret-XosLFi' });
