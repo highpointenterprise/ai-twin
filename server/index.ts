@@ -1,4 +1,8 @@
 import "dotenv/config";
+import Redis from "ioredis";
+import { readiness } from "./runtime/health";
+import { ResourceMonitor } from "./runtime/resources";
+import { deploymentRoutes } from "./runtime/deployment";
 import { createServer } from "node:http";
 import { MongoClient } from "mongodb";
 import { env } from "../lib/env";
@@ -13,7 +17,7 @@ import { attachWorkspaceMedia, createWorkspaceGateway } from "./workspaces/gatew
 async function main() {
   if (env.AUTH_API_SECRET.length < 32) throw new Error("AUTH_API_SECRET must contain at least 32 characters.");
   credentialKey(env.CREDENTIAL_ENCRYPTION_KEY);
-  const mongo = await new MongoClient(env.MONGODB_URI).connect();
+  const mongo = await new MongoClient(env.MONGODB_URI, { maxPoolSize: 10, serverSelectionTimeoutMS: 3000, connectTimeoutMS: 10000 }).connect();
   const db = mongo.db(env.MONGODB_DATABASE);
   const auth = new AuthStore(db, env.CREDENTIAL_ENCRYPTION_KEY);
   await auth.initialize();
@@ -24,7 +28,15 @@ async function main() {
   mailTimer.unref();
   deliverMail();
   const pool = new WorkspacePool(db, { ...process.env, MONGODB_DATABASE: env.MONGODB_DATABASE }, env.MAX_WORKSPACE_WORKERS);
-  const apps = createWorkspaceGateway(auth, env.AUTH_API_SECRET, pool, new ApiKeyDirectory(db), mail);
+  const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false, commandTimeout: 2000 });
+  redis.on("error", () => console.error("gateway.redis_unavailable"));
+  const resources = new ResourceMonitor(env.DATA_DIR);
+  const check = readiness({ database: () => db.command({ ping: 1 }, { timeoutMS: 1500 }), redis: () => redis.ping(),
+    workspaces: () => pool.healthy(), resources: () => resources.healthy });
+  const apps = createWorkspaceGateway(auth, env.AUTH_API_SECRET, pool, new ApiKeyDirectory(db), mail, check,
+    deploymentRoutes(redis, `${env.GLOBAL_REDIS_PREFIX}:{calls}`, env.DEPLOYMENT_API_SECRET));
+  const resourceTimer = setInterval(() => console.log("server.resources", JSON.stringify(resources.snapshot)), 60_000);
+  resourceTimer.unref();
   const publicServer = createServer(apps.publicApp);
   attachWorkspaceMedia(publicServer, pool);
   publicServer.listen(env.PORT);
@@ -61,11 +73,14 @@ async function main() {
     if (closing) return;
     closing = true;
     clearInterval(recoveryTimer);
+    clearInterval(resourceTimer);
+    resources.close();
     clearInterval(mailTimer);
     publicServer.close();
     admin.close();
     await pool.close();
     await mail.close();
+    await redis.quit();
     await mongo.close();
   }
   process.once("SIGTERM", () => void close());

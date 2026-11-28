@@ -1,5 +1,9 @@
+import { limitedSynthesizer } from "./speech/limited";
+import { reconcileEndedCalls } from "./calls/recovery";
 import { OpeningPreparation } from "./speech/preparation";
 import "dotenv/config";
+import { readiness } from "./runtime/health";
+import { ResourceMonitor } from "./runtime/resources";
 import { PhoneNumbers } from "./phone-numbers/service";
 import { NumberRepository } from "./phone-numbers/repository";
 import { createTwilioNumberProvider } from "./providers/twilio-numbers";
@@ -60,6 +64,8 @@ let startupStage = "configuration";
 async function main(): Promise<void> {
   if (!env.WORKSPACE_USER_ID || !process.send) throw new Error("Workspace workers must be started by the gateway.");
   if (env.AUTH_API_SECRET.length < 32) throw new Error("AUTH_API_SECRET must contain at least 32 characters.");
+  let draining = false;
+  const resources = new ResourceMonitor(env.DATA_DIR);
   const background = new Set<Promise<unknown>>();
   const track = <T>(task: Promise<T>): Promise<T> => {
     background.add(task);
@@ -68,9 +74,9 @@ async function main(): Promise<void> {
   };
   startupStage = "MongoDB connection";
   const mongo = new MongoClient(env.MONGODB_URI, {
-    maxPoolSize: 50,
+    maxPoolSize: 15,
     minPoolSize: 2,
-    serverSelectionTimeoutMS: 10000,
+    serverSelectionTimeoutMS: 3000,
     writeConcern: { w: "majority" },
   });
   await mongo.connect();
@@ -82,7 +88,9 @@ async function main(): Promise<void> {
     maxRetriesPerRequest: 1,
     enableOfflineQueue: false,
     lazyConnect: true,
+    commandTimeout: 2000,
   });
+  redis.on("error", () => logEvent("storage.redis_unavailable", {}));
   await redis.connect();
   await redis.ping();
   startupStage = "R2/MinIO bucket access";
@@ -111,7 +119,7 @@ async function main(): Promise<void> {
     contexts = new ContextStore(
       new RedisContextBackend(redis, `${env.REDIS_PREFIX}:{contexts}`),
     );
-  const callState = new RedisCallState(redis, `${env.REDIS_PREFIX}:{calls}`);
+  const callState = new RedisCallState(redis, `${env.REDIS_PREFIX}:{calls}`, `${env.GLOBAL_REDIS_PREFIX}:{calls}`, env.GLOBAL_CALL_LIMIT);
   startupStage = "credential encryption key";
   const credentials = new MongoTwilioCredentialStore(
     db,
@@ -157,10 +165,11 @@ async function main(): Promise<void> {
     },
   });
   const executor = new ToolExecutor(telephony, fetch, warmTransfers, dtmf);
-  const openings = new OpeningPreparation(createElevenLabsSynthesizer, env.MAX_CONCURRENT_CALLS);
+  const synthesize = limitedSynthesizer(createElevenLabsSynthesizer, redis, `${env.GLOBAL_REDIS_PREFIX}:{voice}:leases`, env.TTS_CONCURRENCY_LIMIT);
+  const openings = new OpeningPreparation(synthesize, env.MAX_CONCURRENT_CALLS);
   const engine: EngineDeps = {
     transcribe: createDeepgramTranscriber,
-    synthesize: createElevenLabsSynthesizer,
+    synthesize,
     model: createOpenAiModel(),
     executeTool: async (tool, call, ctx) => {
       const result = await executor.execute(tool, call, { ...ctx, usage: traces.for(ctx.callSid).usage });
@@ -203,8 +212,8 @@ async function main(): Promise<void> {
         return;
       }
       await serverEvents.enqueueEndOfCall(sid);
-      let result = await billing.finalize(sid);
       await calls.exportArtifacts(sid, objects);
+      let result = await billing.finalize(sid);
       if ((await billing.pricing.forCall(sid)).hosting.storage) result = await billing.finalize(sid);
       if (result.retryReasons.length)
         throw new Error(result.retryReasons.join(" "));
@@ -216,7 +225,7 @@ async function main(): Promise<void> {
           1000,
         );
     },
-    { prefix: env.REDIS_PREFIX },
+    { prefix: env.REDIS_PREFIX, concurrency: env.ARTIFACT_CONCURRENCY },
   );
   recordings = new CallRecordings({
     db, calls, objects, enabled: env.RECORDING_ENABLED,
@@ -282,6 +291,8 @@ async function main(): Promise<void> {
   });
   const deps: HttpDeps = {
     dtmf,
+    synthesize,
+    health: readiness({ database: () => db.command({ ping: 1 }, { timeoutMS: 1500 }), redis: () => redis.ping(), resources: () => !draining && resources.healthy }),
     openings,
     store,
     registry,
@@ -316,6 +327,7 @@ async function main(): Promise<void> {
   };
   startupStage = "HTTP listeners";
   const api = await createApiV1({
+    canDispatch: () => !draining && resources.canDispatch,
     openings,
     orgId: env.WORKSPACE_USER_ID,
     authDb: mongo.db(env.AUTH_DATABASE || env.MONGODB_DATABASE),
@@ -351,7 +363,9 @@ async function main(): Promise<void> {
   publicServer.listen(env.PORT, "127.0.0.1", () =>
     logEvent("server.public_listening", { port: env.PORT }),
   );
-  void api.dispatcher.start().catch((error) => logEvent("callqueue.start_failed", errorDetail(error)));
+  await api.dispatcher.start();
+  deps.enqueueCall = (input, key) => api.calls.createDashboard(input, key);
+  deps.queueStatus = async () => ({ queued: await db.collection("call_requests").countDocuments({ phase: { $in: ["queued", "scheduled"] } }), active: await callState.activeCount(), limit: Math.min(env.MAX_CONCURRENT_CALLS, env.GLOBAL_CALL_LIMIT) });
   deps.createCallRouter = api.sessionCallRouter;
   deps.apiKeysRouter = keyManagementRoutes(api.keys, env.WORKSPACE_USER_ID, env.PUBLIC_BASE_URL.replace(/\/workspaces\/[^/]+\/?$/, ""));
   const adminApp = createAdminApp(deps, {
@@ -381,7 +395,18 @@ async function main(): Promise<void> {
       message: error instanceof Error ? error.message : "Unknown error",
     }),
   );
+  let reconciling = false;
   const recoverRecordings = () => {
+    if (!reconciling) {
+      reconciling = true;
+      void track(reconcileEndedCalls({ db, calls, registry, traces, state: callState, finalize: finalizeCall,
+        usage: async (sid, account) => {
+          const auth = account ? await credentials.forAccount(account) : twilioSettings.current();
+          if (!auth) throw new Error("Original telephony credentials are unavailable.");
+          return createTwilioTelephony(() => auth).getCallUsage(sid);
+        },
+      })).catch(() => logEvent("call.recovery_failed", {})).finally(() => { reconciling = false; });
+    }
     void track(recordings.recover()).catch(() => logEvent("recording.recovery_failed", { message: "Recording recovery could not access durable storage." }));
   };
   recoverRecordings();
@@ -403,6 +428,8 @@ async function main(): Promise<void> {
   let shutdownTask: Promise<void> | undefined;
   const shutdown = (): Promise<void> =>
     (shutdownTask ??= (async () => {
+      draining = true;
+      resources.close();
       clearInterval(dispatchTimer);
       clearInterval(recordingTimer);
       recordings.stopRecovery();

@@ -122,6 +122,7 @@ export async function postServerEvent(
       headersTimeout: timeoutMs,
       bodyTimeout: timeoutMs,
     });
+    response.body.on("error", () => {});
     response.body.destroy();
     if (response.statusCode < 200 || response.statusCode >= 300)
       throw new DeliveryError(

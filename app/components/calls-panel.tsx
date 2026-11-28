@@ -32,6 +32,8 @@ export function CallsPanel({
   onError: (s: string) => void;
   initialFrom?: string;
 }) {
+  const [queue, setQueue] = useState<{ queued: number; active: number; limit: number }>();
+  const [queuedNotice, setQueuedNotice] = useState("");
   const [calls, setCalls] = useState<CallRecord[]>([]),
     [selected, setSelected] = useState("");
   const [cursor, setCursor] = useState("");
@@ -107,7 +109,9 @@ export function CallsPanel({
       }
     };
     void load();
-    const timer = setInterval(() => void load(), 3000);
+    const loadQueue = () => { void api<{ queued: number; active: number; limit: number }>("/call-queue").then(q => { if (!disposed) setQueue(q); }).catch(() => {}); };
+    loadQueue();
+    const timer = setInterval(() => { void load(); loadQueue(); }, 3000);
     return () => {
       disposed = true;
       clearInterval(timer);
@@ -116,7 +120,7 @@ export function CallsPanel({
   const start = async () => {
     setBusy(true);
     try {
-      const call = await api<CallRecord>("/calls", "POST", {
+      const call = await api<CallRecord & { id?: string; status: string }>("/calls", "POST", {
         agentId,
         to,
         from: from || undefined,
@@ -125,8 +129,8 @@ export function CallsPanel({
       setTransfer(null);
       setCursor("");
       setPreviousPages([]);
-      setSelected(call.sid);
-      setCalls((c) => [call, ...c]);
+      if (call.sid) { setSelected(call.sid); setCalls(c => [call, ...c]); }
+      else { setQueuedNotice(`Call queued. Reference: ${call.id}`); setSelected(""); }
     } catch (e) {
       onError(e instanceof Error ? e.message : "Call failed.");
     } finally {
@@ -144,6 +148,8 @@ export function CallsPanel({
         </div>
         <span className="badge">{calls.length} on this page</span>
       </div>
+      {queue && <p role="status">{queue.queued} queued · {queue.active} active · up to {queue.limit} concurrent calls</p>}
+      {queuedNotice && <p role="status">{queuedNotice}</p>}
       <section>
         <h3>New outbound call</h3>
         <form

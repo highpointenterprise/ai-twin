@@ -33,6 +33,7 @@ export class CallLauncher {
       to: request.customer.number,
       requestId: callId,
     });
+    let acceptedSid: string | undefined;
     try {
       const query = new URLSearchParams({
         callId,
@@ -47,6 +48,7 @@ export class CallLauncher {
         statusUrl: `${env.PUBLIC_BASE_URL}/twilio/status?callId=${callId}`,
         voicemail: request.agent.voicemailDetection,
       });
+      acceptedSid = sid;
       this.deps.openings?.bind(callId, sid, traces.for(sid));
       await contexts.bindAsync(callId, sid);
       if (!registry.get(sid))
@@ -67,6 +69,10 @@ export class CallLauncher {
       await calls.attachRequest(sid, callId);
       return sid;
     } catch (error) {
+      if (acceptedSid) {
+        traces.for(acceptedSid).log("call.persistence_pending", { callId, message: "Provider accepted the call; local persistence will be reconciled without redialing." });
+        return acceptedSid;
+      }
       this.deps.openings?.cancel(callId);
       await contexts.deleteAsync(callId);
       throw error;

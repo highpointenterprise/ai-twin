@@ -24,6 +24,7 @@ export function workspaceEnvironment(userId: string, base: NodeJS.ProcessEnv): N
     AUTH_DATABASE: base.MONGODB_DATABASE || "ai_twin",
     MONGODB_DATABASE: workspace.database,
     REDIS_PREFIX: workspace.prefix,
+    GLOBAL_REDIS_PREFIX: base.GLOBAL_REDIS_PREFIX || base.REDIS_PREFIX || "ai-twin",
     DATA_DIR: workspace.directory,
     MEET_GOOGLE_STORAGE_STATE_PATH: existsSync(resolve(workspace.directory, "google-meet-storage-state.json")) ? resolve(workspace.directory, "google-meet-storage-state.json") : "",
     OBJECT_PREFIX: `workspaces/${userId}/`,
