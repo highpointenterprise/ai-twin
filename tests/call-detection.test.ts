@@ -535,3 +535,68 @@ test("DTMF playback is not cleared by a new STT partial or resume event", async 
   release();
   await until(() => finished);
 });
+
+test("reported truncated voicemail forwarding uses the configured fallback exactly once", () => {
+  const a = configured(); a.voicemailDetection.beepWaitSeconds = 20;
+  a.voicemailDetection.beepTimeoutAction = "leave-message";
+  const h = new CallHandling(a, trace, true, false, 0);
+  h.observe("Your call has been forwarded to voice", false, 1400);
+  assert.equal(h.observe("Your call has been forwarded to voice --", true, 3400).action, "wait");
+  assert.equal(h.state, "voicemail");
+  assert.equal(h.tick(23399).action, "none");
+  assert.equal(h.tick(23400).action, "leave-message");
+  assert.equal(h.tick(24000).action, "none");
+});
+
+test("screening acknowledgement stays automated until a human or voicemail responds", () => {
+  const h = new CallHandling(configured(), trace, true, false, 0);
+  assert.equal(h.observe("If you record your name and reason for calling, I'll see if this person is available.", true, 100).action, "screen");
+  assert.equal(h.observe("Thanks, Jamie.", true, 1000).action, "wait");
+  assert.equal(h.state, "screening-wait");
+  assert.equal(h.observe("Please stay on the line.", true, 2000).action, "wait");
+  assert.equal(h.observe("I'm sorry. This person is not available.", true, 3000).action, "wait");
+  h.observe("If you would like to leave an additional message, please reply after the tone.", true, 4000);
+  assert.equal(h.state, "voicemail");
+  assert.equal(h.beep(4500).action, "leave-message");
+});
+
+test("unavailable mailboxes end without attempting to record a message", () => {
+  for (const text of ["The person you are trying to reach has a voice mailbox that has not been set up yet. Please try your call again later. Goodbye.", "This mailbox is full."]) {
+    const h = new CallHandling(configured(), trace, true, false, 0);
+    assert.deepEqual(h.observe(text, true, 100), { action: "hangup", reason: "voicemail-unavailable" });
+    assert.equal(h.beep(200).action, "none");
+  }
+});
+
+test("voicemail rules preserve human conversation and actual transfers", () => {
+  for (const text of ["Your call has been forwarded to a voice specialist.", "Your call is being transferred to sales.", "She said your call has been forwarded to voice.", "I heard the mailbox is full."])
+    assert.notEqual(classifyAnswer(text).kind, "voicemail", text);
+  const h = new CallHandling(configured(), trace, true, false, 0);
+  h.observe("Please state your name and reason for calling.", true, 100);
+  assert.equal(h.observe("Hello, this is Jane speaking.", true, 1000).action, "conversation");
+});
+
+test("truncated forwarding delivers the configured voicemail before ending the session", async t => {
+  const h = harness({ direction: "outbound", agent: configured() });
+  t.after(() => h.session.close());
+  h.setAutoMark(false);
+  await tick();
+  h.events.onPartial("Your call has been forwarded to voice");
+  h.events.onEnd("Your call has been forwarded to voice --");
+  await tick();
+  h.session.pushAudio(beepAudio().toString("base64"));
+  await until(() => h.sent.some((m: any) => m.event === "mark"));
+  assert.deepEqual(h.spoken, ["Please call Acme back."]);
+  assert.equal(h.ended.length, 0);
+  const mark = h.sent.find((m: any) => m.event === "mark") as any;
+  h.session.handleMark(mark.mark.name);
+  await until(() => h.ended.includes("voicemail"));
+});
+
+test("a complete transfer destination cancels a partial voicemail candidate", () => {
+  const h = new CallHandling(configured(), trace, true, false, 0);
+  h.observe("Your call has been forwarded to voice", false, 100);
+  h.observe("Your call has been forwarded to voice support.", true, 200);
+  assert.equal(h.state, "transfer-wait");
+  assert.equal(h.beep(300).action, "none");
+});
