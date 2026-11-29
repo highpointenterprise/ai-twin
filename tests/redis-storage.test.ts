@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import Redis from "ioredis";
+import { Queue, Worker } from "bullmq";
 import { ContextStore } from "../server/store/contexts";
 import { ArtifactQueue, RedisCallState, RedisContextBackend, redisConnection } from "../server/storage/redis";
 import { agent } from "./helpers";
@@ -123,6 +124,31 @@ test("Artifact jobs survive producer restart, deduplicate, retry and accept revi
   await until(() => done.length === 2);
   assert.equal(attempts, 3);
   assert.deepEqual(done, ["CA-artifact:one", "CA-artifact:two"]);
+});
+
+test("artifact recovery retries jobs stalled by a crash, with a bounded recovery budget", integration, async t => {
+  const { prefix, redis } = await fixture(t);
+  const connection = redisConnection(url!);
+  const queue = new Queue("call-artifacts", { connection, prefix });
+  const consumer = new Worker("call-artifacts", async () => {}, { connection, prefix, autorun: false });
+  const producer = new ArtifactQueue(url!, undefined, { prefix });
+  t.after(async () => { await producer.close(); await consumer.close(); await queue.close(); });
+  await producer.ready();
+  for (const [sid, reason, exhausted] of [["stalled", "job stalled more than allowable limit", false], ["permanent", "Invalid recording source", false], ["exhausted", "job stalled more than allowable limit", true]] as const) {
+    const revision = "recording-test", id = createHash("sha256").update(`${sid}\0${revision}`).digest("hex");
+    await queue.add("archive", { sid, revision }, { jobId: id, attempts: 1 });
+    const job = await consumer.getNextJob("test-token", { block: false }); assert.ok(job);
+    await job.moveToFailed(new Error(reason), "test-token");
+    if (exhausted) await redis.hset(queue.toKey(id), "ats", 17);
+    await producer.enqueue(sid, revision);
+    assert.equal(await job.getState(), sid === "stalled" ? "waiting" : "failed");
+    if (sid === "stalled") {
+      const recovered = await consumer.getNextJob("recovery-token", { block: false }); assert.ok(recovered);
+      await recovered.moveToCompleted(undefined, "recovery-token", false);
+      await producer.enqueue(sid, revision);
+      assert.equal(await recovered.getState(), "completed");
+    }
+  }
 });
 
 test("Redis URL parsing preserves TLS, database and encoded credentials", () => {

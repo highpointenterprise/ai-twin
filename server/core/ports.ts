@@ -180,6 +180,9 @@ export interface Telephony {
   ) => Promise<void>;
   endCall: (sid: string) => Promise<void>;
   getCallUsage: (sid: string) => Promise<{
+  status?: string;
+  startedAt?: string;
+  endedAt?: string;
   duration: string | null;
   price: string | null;
   priceUnit: string | null;

@@ -1,5 +1,7 @@
 import type Redis from "ioredis";
 
+export class QueueFullError extends Error {}
+
 export type ClaimResult =
   | { status: "claimed"; id: string }
   | { status: "at-capacity" }
@@ -11,11 +13,15 @@ export interface ClaimOptions {
   dispatchesPerMinute: number;
   leaseTtlMs: number;
   processingTtlMs: number;
+  globalConcurrencyLimit?: number;
 }
 
 const CLAIM_SCRIPT = `
 local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
+if redis.call('EXISTS', KEYS[6]) == 1 then return {'at-capacity'} end
+redis.call('ZREMRANGEBYSCORE', KEYS[5], '-inf', now)
+if redis.call('ZCARD', KEYS[5]) >= tonumber(ARGV[6]) then return {'at-capacity'} end
 redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', now)
 if redis.call('ZCARD', KEYS[3]) >= tonumber(ARGV[1]) then return {'at-capacity'} end
 local due = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now, 'LIMIT', 0, 1)
@@ -24,14 +30,12 @@ if #due == 0 then
   if #head == 0 then return {'idle'} end
   return {'idle', tostring(math.max(0, tonumber(head[2]) - now))}
 end
-local dispatched = tonumber(redis.call('GET', KEYS[4]) or '0')
-if dispatched >= tonumber(ARGV[4]) then
-  return {'rate-limited', tostring(math.max(1, redis.call('PTTL', KEYS[4])))}
-end
-redis.call('INCR', KEYS[4])
-redis.call('PEXPIRE', KEYS[4], ARGV[5])
+local nextDispatch = tonumber(redis.call('GET', KEYS[4]) or '0')
+if nextDispatch > now then return {'rate-limited', tostring(nextDispatch - now)} end
+redis.call('SET', KEYS[4], now + math.ceil(60000 / tonumber(ARGV[4])), 'PX', 60000)
 redis.call('ZREM', KEYS[1], due[1])
 redis.call('ZADD', KEYS[3], now + tonumber(ARGV[2]), due[1])
+redis.call('ZADD', KEYS[5], now + tonumber(ARGV[2]), due[1])
 redis.call('ZADD', KEYS[2], now + tonumber(ARGV[3]), due[1])
 return {'claimed', due[1]}
 `;
@@ -49,6 +53,7 @@ export class CallQueue {
   constructor(
     private readonly redis: Redis,
     private readonly prefix: string,
+    private readonly globalPrefix = prefix,
   ) {}
 
   private key(name: string): string {
@@ -56,13 +61,20 @@ export class CallQueue {
   }
 
   get capacityChannel(): string {
-    return this.key("capacity");
+    return `${this.globalPrefix}:capacity`;
   }
 
-  async enqueue(id: string, runAtMs: number, onlyIfAbsent = false): Promise<void> {
+  async enqueue(id: string, runAtMs: number, onlyIfAbsent = false, maxDepth = Number.MAX_SAFE_INTEGER): Promise<void> {
     if (!Number.isFinite(runAtMs)) throw new Error("Invalid queue schedule.");
     if (onlyIfAbsent) await this.redis.zadd(this.key("queue"), "NX", runAtMs, id);
-    else await this.redis.zadd(this.key("queue"), runAtMs, id);
+    else {
+      const admitted = await this.redis.eval(`
+        if not redis.call('ZSCORE', KEYS[1], ARGV[1]) and redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then return 0 end
+        redis.call('ZADD', KEYS[1], ARGV[2], ARGV[1])
+        return 1
+      `, 1, this.key("queue"), id, runAtMs, maxDepth);
+      if (admitted !== 1) throw new QueueFullError("Call queue is full.");
+    }
   }
 
   async remove(id: string): Promise<boolean> {
@@ -84,19 +96,21 @@ export class CallQueue {
   }
 
   async claim(options: ClaimOptions): Promise<ClaimResult> {
-    const window = Math.floor(Date.now() / 60_000);
     const reply = (await this.redis.eval(
       CLAIM_SCRIPT,
-      4,
+      6,
       this.key("queue"),
       this.key("processing"),
       this.key("leases"),
-      this.key(`dispatched:${window}`),
+      `${this.globalPrefix}:next-dispatch`,
+      `${this.globalPrefix}:leases`,
+      `${this.globalPrefix}:draining`,
       options.concurrencyLimit,
       options.leaseTtlMs,
       options.processingTtlMs,
       options.dispatchesPerMinute,
       60_000,
+      options.globalConcurrencyLimit ?? options.concurrencyLimit,
     )) as string[];
     switch (reply[0]) {
       case "claimed":

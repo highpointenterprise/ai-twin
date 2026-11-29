@@ -1,4 +1,5 @@
 import express from "express";
+import { healthHandler, type HealthReport } from "../runtime/health";
 import { env } from "../../lib/env";
 import type { MailQueue } from "../auth/mail";
 import type { ApiKeyDirectory } from "../api/v1/auth/key-directory";
@@ -23,16 +24,18 @@ function proxy(req: IncomingMessage, res: ServerResponse, port: number, path: st
     if (!res.headersSent) res.writeHead(503, { "Content-Type": "application/json" });
     res.end(JSON.stringify(api ? { statusCode: 503, error: "Service Unavailable", message: "Workspace is temporarily unavailable." } : { error: "Workspace is temporarily unavailable." }));
   });
+  upstream.setTimeout(30_000, () => upstream.destroy(new Error("Workspace request timed out.")));
   req.on("aborted", () => upstream.destroy());
   req.pipe(upstream);
 }
 
-export function createWorkspaceGateway(auth: AuthStore, secret: string, pool: WorkspaceResolver, directory?: ApiKeyDirectory, mail?: MailQueue) {
+export function createWorkspaceGateway(auth: AuthStore, secret: string, pool: WorkspaceResolver, directory?: ApiKeyDirectory, mail?: MailQueue, checkHealth?: () => Promise<HealthReport>, operations?: import("express").Router) {
   const health = () => ({ status: "ok", ...(process.env.APP_REVISION ? { revision: process.env.APP_REVISION } : {}) });
   const admin = express();
   admin.set("trust proxy", env.TRUST_PROXY_HOPS);
   admin.disable("x-powered-by");
-  admin.get("/health", (_req, res) => res.set("cache-control", "no-store").json(health()));
+  admin.get("/live", (_req, res) => res.json({ status: "ok" }));
+  admin.get("/health", healthHandler(checkHealth ?? (async () => ({ ...health(), status: "ok", checks: {} }))));
   admin.use("/api/v1/auth", createAuthRouter(auth, secret, mail));
   admin.use(requireUser(auth));
   admin.use(async (req, res) => {
@@ -46,7 +49,9 @@ export function createWorkspaceGateway(auth: AuthStore, secret: string, pool: Wo
   const publicApp = express();
   publicApp.set("trust proxy", env.TRUST_PROXY_HOPS);
   publicApp.disable("x-powered-by");
-  publicApp.get("/health", (_req, res) => res.set("cache-control", "no-store").json(health()));
+  publicApp.get("/live", (_req, res) => res.json({ status: "ok" }));
+  publicApp.get(["/health", "/api/health"], healthHandler(checkHealth ?? (async () => ({ ...health(), status: "ok", checks: {} }))));
+  if (operations) publicApp.use("/internal/deployment", operations);
   const apiPaths = ["/create-call", "/call", "/assistant", "/phone-number", "/v2/phone-number", "/tool"];
   publicApp.use(apiPaths, requestContext, asyncRoute(async (req, res) => {
     const token = bearerToken(req.get("authorization"));

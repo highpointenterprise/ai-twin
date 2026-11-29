@@ -234,6 +234,19 @@ test(
     assert.equal(a.placed[0].from, a.numbers[0].phoneNumber);
     assert.equal(a.placed[0].to, payload.customer.number);
     await a.api.dispatcher.stop();
+    const dashboardCall = (body: unknown, key = "dashboard-call-only") => fetch(`${adminUrl}/api/calls`, {
+      method: "POST", headers: { authorization: `Bearer ${sessions[0]!.token}`, "content-type": "application/json", "idempotency-key": key }, body: JSON.stringify(body),
+    });
+    const dashboardBody = { agentId: payload.assistantId, from: a.numbers[0].phoneNumber, to: "+14155550300", context: "Discuss the reservation", variables: { first_name: "Casey" } };
+    const dashboardResponse = await dashboardCall(dashboardBody);
+    assert.equal(dashboardResponse.status, 202);
+    const dashboardQueued = await dashboardResponse.json();
+    assert.equal(dashboardQueued.status, "queued");
+    assert.equal(a.placed.length, 1, "Dashboard must queue without bypassing the dispatcher");
+    assert.equal((await (await dashboardCall(dashboardBody)).json()).id, dashboardQueued.id);
+    assert.match((await dbA.collection("call_requests").findOne({ id: dashboardQueued.id }))?.brief, /Discuss the reservation/);
+    assert.equal((await dashboardCall({ ...dashboardBody, agentId: b.phone.assistant.id }, "foreign-assistant")).status, 400);
+    assert.equal((await dashboardCall({ ...dashboardBody, to: "invalid" })).status, 400);
     const scheduled = await (
       await request(keyA.key, "/call", "POST", {
         ...payload,

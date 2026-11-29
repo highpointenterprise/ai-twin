@@ -1,3 +1,5 @@
+import { ApiError } from "../api/v1/http/errors";
+import { healthHandler } from "../runtime/health";
 import { renderCallAgent } from "../calls/variables";
 import { recordingTwiml, type CallRecordings } from "../recordings/service";
 import {
@@ -54,6 +56,9 @@ import {
   type TwilioSettings,
 } from "../providers/twilio-settings";
 export interface HttpDeps {
+  queueStatus?: () => Promise<{ queued: number; active: number; limit: number }>;
+  health?: () => Promise<import("../runtime/health").HealthReport>;
+  enqueueCall?: (input: import("zod").infer<typeof callRequestSchema>, key?: string) => Promise<Record<string, unknown>>;
   synthesize?: import("../core/ports").SynthesizerFactory;
   dtmf?: import("../dtmf/service").DtmfService;
   openings?: import("../speech/preparation").OpeningPreparation;
@@ -156,6 +161,10 @@ const onError = (
     });
     return;
   }
+  if (error instanceof ApiError) {
+    res.set(error.headers).status(error.statusCode).json({ error: error.message });
+    return;
+  }
   if (error instanceof HttpError) {
     res.status(error.status).json({ error: error.message });
     return;
@@ -198,7 +207,7 @@ export const createAdminApp = (
   let previewBusy = false;
   let previewAttempts: number[] = [];
   app.disable("x-powered-by");
-  app.get("/health", (_req, res) => res.json({ status: "ok" }));
+  app.get("/health", healthHandler(d.health ?? (async () => ({ status: "ok", checks: {} }))));
   app.use("/api/v1/auth", auth.router);
   app.use(auth.requireUser);
   app.use(express.json({ limit: "128kb" }));
@@ -218,9 +227,11 @@ export const createAdminApp = (
     }
     next();
   });
-  app.get("/api/health", (_req, res) =>
-    res.set("Cache-Control", "no-store").json({
-      status: "ok",
+  app.get("/api/health", handle(async (_req, res) => {
+    const report = await d.health?.();
+    return res.status(report?.status === "unavailable" ? 503 : 200).set("Cache-Control", "no-store").json({
+      status: report?.status ?? "ok",
+      checks: report?.checks,
       callingReady: missingConfiguration(d).length === 0,
       missing: missingConfiguration(d),
       twilio:
@@ -232,8 +243,8 @@ export const createAdminApp = (
         voice: "11labs",
         model: "openai",
       },
-    }),
-  );
+    });
+  }));
   app.post("/api/voices/preview", handle(async (req, res) => {
     const body = z.object({ voiceId: z.string().trim().max(128), voice: voiceSchema, text: z.string().trim().min(1).max(600) }).strict().parse(req.body);
     const voiceId = body.voiceId || env.ELEVENLABS_VOICE_ID;
@@ -504,6 +515,7 @@ export const createAdminApp = (
       }
     }),
   );
+  app.get("/api/call-queue", handle(async (_req, res) => res.json(await d.queueStatus?.() ?? { queued: 0, active: 0, limit: env.MAX_CONCURRENT_CALLS })));
   app.get(
     "/api/calls",
     handle(async (req, res) => {
@@ -515,7 +527,7 @@ export const createAdminApp = (
           assistantId: z.string().optional(),
         })
         .parse(req.query);
-      const page = await d.calls.list(query);
+      const page = await d.calls.list({ ...query, dashboard: true });
       if (page.nextCursor) res.set("X-Next-Cursor", page.nextCursor);
       return res.json(page.items);
     }),
@@ -523,6 +535,7 @@ export const createAdminApp = (
   app.post(
     "/api/calls",
     handle(async (req, res) => {
+      if (d.enqueueCall) return res.status(202).json(await d.enqueueCall(callRequestSchema.parse(req.body), req.get("idempotency-key")));
       const input = callRequestSchema.parse(req.body),
         agent = renderCallAgent(effectiveAssistant(await store.get(input.agentId)), { toNumber: input.to, "customer.number": input.to, ...input.variables });
       requireReady(d, agent.voiceId);
@@ -782,7 +795,7 @@ export const createPublicApp = (d: HttpDeps): Express => {
   const { telephony, store, tools, registry, traces, contexts } = d;
   const app = express();
   app.use(express.urlencoded({ extended: false, limit: "64kb" }));
-  app.get("/health", (_req, res) => res.json({ status: "ok" }));
+  app.get("/health", healthHandler(d.health ?? (async () => ({ status: "ok", checks: {} }))));
   const verified: RequestHandler = (req, res, next) => {
     void Promise.resolve(d.twilioSettings?.refresh()).then(
       () => verifyRequest(req, res, next),

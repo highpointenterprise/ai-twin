@@ -97,7 +97,7 @@ export class RedisContextBackend implements ContextBackend {
 
 /** Shared limits and expiring call leases. No process-local fallback on Redis failure. */
 export class RedisCallState {
-  constructor(private readonly redis: Redis, private readonly prefix = "voice:{calls}") {}
+  constructor(private readonly redis: Redis, private readonly prefix = "voice:{calls}", private readonly globalPrefix = prefix, private readonly globalLimit?: number) {}
   async rateLimit(key: string, limit: number, windowMs: number): Promise<{ allowed: boolean; remaining: number; retryAfterMs: number }> {
     if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(windowMs) || windowMs < 1)
       throw new Error("Invalid rate limit configuration.");
@@ -115,17 +115,30 @@ export class RedisCallState {
       local time = redis.call('TIME')
       local now = time[1] * 1000 + math.floor(time[2] / 1000)
       redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-      if ARGV[4] ~= '' then redis.call('ZREM', KEYS[1], ARGV[4]) end
-      if not redis.call('ZSCORE', KEYS[1], ARGV[1]) and redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+      redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
+      local localExisting = redis.call('ZSCORE', KEYS[1], ARGV[1]) or (ARGV[4] ~= '' and redis.call('ZSCORE', KEYS[1], ARGV[4]))
+      local globalExisting = redis.call('ZSCORE', KEYS[2], ARGV[1]) or (ARGV[4] ~= '' and redis.call('ZSCORE', KEYS[2], ARGV[4]))
+      if not globalExisting and redis.call('EXISTS', KEYS[3]) == 1 then return 0 end
+      if not localExisting and redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+      if not globalExisting and redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[5]) then return 0 end
+      if ARGV[4] ~= '' then
+        redis.call('ZREM', KEYS[1], ARGV[4])
+        redis.call('ZREM', KEYS[2], ARGV[4])
+      end
       redis.call('ZADD', KEYS[1], now + tonumber(ARGV[3]), ARGV[1])
-      if redis.call('PTTL', KEYS[1]) < tonumber(ARGV[3]) then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
+      redis.call('ZADD', KEYS[2], now + tonumber(ARGV[3]), ARGV[1])
       return 1
-    `, 1, `${this.prefix}:leases`, id, limit, ttlMs, replaces)) === 1;
+    `, 3, `${this.prefix}:leases`, `${this.globalPrefix}:leases`, `${this.globalPrefix}:draining`, id, limit, ttlMs, replaces, this.globalLimit ?? limit)) === 1;
   }
   async release(id: string): Promise<void> {
-    await this.redis.zrem(`${this.prefix}:leases`, id);
-    void this.redis.publish(`${this.prefix}:capacity`, id).catch(() => undefined);
+    await this.redis.eval(`
+      redis.call('ZREM', KEYS[1], ARGV[1])
+      redis.call('ZREM', KEYS[2], ARGV[1])
+      redis.call('PUBLISH', KEYS[3], ARGV[1])
+      return 1
+    `, 3, `${this.prefix}:leases`, `${this.globalPrefix}:leases`, `${this.globalPrefix}:capacity`, id);
   }
+
   async activeCount(): Promise<number> {
     return await this.redis.eval(`
       local time = redis.call('TIME')
@@ -206,6 +219,14 @@ export class ArtifactQueue {
   async enqueue(sid: string, revision = "final", delay = 0): Promise<void> {
     if (!Number.isSafeInteger(delay) || delay < 0) throw new Error("Invalid artifact job delay.");
     const jobId = createHash("sha256").update(`${sid}\0${revision}`).digest("hex");
+    const existing = await this.queue.getJob(jobId);
+    if (existing) {
+      if (existing.failedReason === "job stalled more than allowable limit" && existing.attemptsStarted < 17 && await existing.getState() === "failed") {
+        try { await existing.retry("failed"); }
+        catch (error) { if (await existing.getState() === "failed") throw error; }
+      }
+      return;
+    }
     await this.queue.add("archive", { sid, revision }, { jobId, delay });
   }
   async retryFailed(sid: string, revision = "final"): Promise<boolean> {

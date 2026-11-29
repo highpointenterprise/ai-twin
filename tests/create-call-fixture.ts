@@ -36,7 +36,8 @@ export async function createCallFixture(
     return result;
   };
   const prefix = `call-api-${randomUUID()}`;
-  const savedPrefix = env.REDIS_PREFIX;
+  const savedPrefix = env.REDIS_PREFIX, savedGlobalPrefix = env.GLOBAL_REDIS_PREFIX;
+  env.GLOBAL_REDIS_PREFIX = prefix;
   env.REDIS_PREFIX = prefix;
   const calls = new MongoCallRepository(db);
   await calls.initialize();
@@ -74,10 +75,12 @@ export async function createCallFixture(
     phoneNumbers: phone.management,
   });
   env.REDIS_PREFIX = savedPrefix;
+  env.GLOBAL_REDIS_PREFIX = savedGlobalPrefix;
   const publicServer = createRootApp(api, express()).listen(0, "127.0.0.1");
   const adminServer = createAdminApp(
     {
       ...phone.deps,
+      enqueueCall: (input, key) => api.calls.createDashboard(input, key),
       apiKeysRouter: keyManagementRoutes(
         api.keys,
         owner,

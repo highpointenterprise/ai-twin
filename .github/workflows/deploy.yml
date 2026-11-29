@@ -24,12 +24,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
+      mongo:
+        image: mongo:7
+        ports: [27017:27017]
+        options: --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'" --health-interval 5s --health-timeout 5s --health-retries 10
       redis:
         image: redis:7.2-alpine
         ports: [6379:6379]
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       TEST_REDIS_URL: redis://127.0.0.1:6379
+      TEST_MONGODB_URI: mongodb://127.0.0.1:27017
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -40,6 +45,8 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci
+      - name: Install recording test dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: npm run typecheck
       - run: npm test
       - run: npm run build:api
@@ -47,9 +54,9 @@ jobs:
 
   deploy:
     needs: check
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'highpointenterprise/ai-twin' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     permissions:
       contents: read
       id-token: write
@@ -70,8 +77,16 @@ jobs:
         run: |
           set -euo pipefail
           aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-          docker pull public.ecr.aws/docker/library/node:24-bookworm-slim
-          docker tag public.ecr.aws/docker/library/node:24-bookworm-slim node:24-bookworm-slim
+          BASE_IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:node24-base-$(date -u +%Y%m)"
+          if ! docker pull "$BASE_IMAGE"; then
+            if ! docker pull node:24-bookworm-slim; then
+              docker pull public.ecr.aws/docker/library/node:24-bookworm-slim
+              docker tag public.ecr.aws/docker/library/node:24-bookworm-slim node:24-bookworm-slim
+            fi
+            docker tag node:24-bookworm-slim "$BASE_IMAGE"
+            docker push "$BASE_IMAGE"
+          fi
+          docker tag "$BASE_IMAGE" node:24-bookworm-slim
           IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:$GITHUB_SHA"
           docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -f server/Dockerfile -t "$IMAGE" .
           docker push "$IMAGE"
@@ -94,6 +109,21 @@ jobs:
           container-name: server
           image: ${{ steps.image.outputs.image }}
           environment-variables: APP_REVISION=${{ github.sha }}
+      - name: Configure capacity and shutdown budget
+        run: node .github/scripts/prepare-task.mjs "$TASK_FILE"
+        env:
+          TASK_FILE: ${{ steps.release.outputs.task-definition }}
+      - name: Load deployment control credential
+        id: access
+        shell: bash
+        run: |
+          set -euo pipefail
+          DRAIN_TOKEN=$(aws secretsmanager get-secret-value --secret-id ai-twin/deployment-api-secret --query SecretString --output text)
+          test "${#DRAIN_TOKEN}" -ge 32
+          printf '::add-mask::%s\n' "$DRAIN_TOKEN"
+          printf 'DEPLOYMENT_API_SECRET=%s\n' "$DRAIN_TOKEN" >> "$GITHUB_ENV"
+      - name: Pause queue and wait for active calls
+        run: node .github/scripts/deployment-gate.mjs drain
       - name: Deploy and wait for health checks
         uses: aws-actions/amazon-ecs-deploy-task-definition@a00d4d57ac0de1a99b39fe469f3d898d38717c2b
         with:
@@ -113,3 +143,6 @@ jobs:
           assert.equal(health.revision, process.env.GITHUB_SHA, 'Live revision does not match this release');
           console.log(`Live backend: ${health.revision}`);
           JS
+      - name: Resume queue on healthy backend
+        if: always() && steps.access.outcome == 'success'
+        run: node .github/scripts/deployment-gate.mjs resume

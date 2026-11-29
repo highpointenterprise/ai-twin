@@ -20,6 +20,7 @@ export type Readiness =
 
 export interface DispatcherOptions {
   concurrencyLimit: number;
+  globalConcurrencyLimit?: number;
   dispatchesPerMinute: number;
   pollMs: number;
   parallelism: number;
@@ -36,6 +37,7 @@ export interface DispatcherDependencies {
   subscriber: Redis;
   readiness: () => Readiness;
   options: DispatcherOptions;
+  canDispatch?: () => boolean;
 }
 
 const PROCESSING_TTL_MS = 120_000;
@@ -115,7 +117,9 @@ export class CallDispatcher {
   private async pump(): Promise<void> {
     const { queue, options } = this.deps;
     while (!this.stopped && this.inflight.size < options.parallelism) {
+      if (this.deps.canDispatch && !this.deps.canDispatch()) return;
       const claim = await queue.claim({
+        globalConcurrencyLimit: options.globalConcurrencyLimit,
         concurrencyLimit: options.concurrencyLimit,
         dispatchesPerMinute: options.dispatchesPerMinute,
         leaseTtlMs: options.leaseTtlMs,
@@ -164,13 +168,19 @@ export class CallDispatcher {
       await this.giveUp(request, "call.start.error-configuration", readiness.message, "misconfigured");
       return;
     }
+    let acceptedSid: string | undefined;
     try {
       const sid = await launcher.launch(request);
+      acceptedSid = sid;
       await requests.markPlaced(id, sid);
       await queue.acknowledge(id);
       callsDispatched.inc({ result: "placed" });
       logEvent("callqueue.placed", { callId: id, sid, attempt: request.attempts });
     } catch (error) {
+      if (acceptedSid) {
+        logEvent("callqueue.persistence_pending", { callId: id, sid: acceptedSid, ...errorDetail(error) });
+        return;
+      }
       await callState.release(id);
       if (isTransient(error) && request.attempts < options.maxAttempts) {
         await this.retryLater(request, backoffMs(request.attempts), errorDetail(error).message as string, "retried");

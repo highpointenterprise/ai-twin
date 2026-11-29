@@ -160,6 +160,9 @@ export const createTwilioTelephony = (
       const call = await client().calls(sid).fetch();
 
       return {
+        status: call.status,
+        startedAt: call.startTime?.toISOString(),
+        endedAt: call.endTime?.toISOString(),
         duration: call.duration ?? null,
         price: call.price ?? null,
         priceUnit: call.priceUnit ?? null,

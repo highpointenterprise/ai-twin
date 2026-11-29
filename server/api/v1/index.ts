@@ -39,6 +39,7 @@ export interface ApiV1Dependencies {
   traces: TraceStore;
   contexts: ContextStore;
   orgId?: string;
+  canDispatch?: () => boolean;
 }
 
 export interface ApiV1 {
@@ -46,6 +47,7 @@ export interface ApiV1 {
   router: Router;
   dispatcher: CallDispatcher;
   keys: ApiKeyStore;
+  calls: CallService;
   mount(app: Express): void;
 }
 
@@ -66,7 +68,7 @@ export const createApiV1 = async (deps: ApiV1Dependencies): Promise<ApiV1> => {
     phoneNumbers.initialize(),
   ]);
 
-  const queue = new CallQueue(deps.redis, `${env.REDIS_PREFIX}:{calls}`);
+  const queue = new CallQueue(deps.redis, `${env.REDIS_PREFIX}:{calls}`, `${env.GLOBAL_REDIS_PREFIX}:{calls}`);
   const readiness = (): Readiness => {
     if (deps.twilioSettings.isUpdating) return { state: "updating" };
     const missing = missingCallConfiguration(deps.twilioSettings.current());
@@ -88,8 +90,10 @@ export const createApiV1 = async (deps: ApiV1Dependencies): Promise<ApiV1> => {
     calls: deps.calls,
     subscriber: deps.redis.duplicate({ enableOfflineQueue: true, maxRetriesPerRequest: null }),
     readiness,
+    canDispatch: deps.canDispatch,
     options: {
       concurrencyLimit: env.MAX_CONCURRENT_CALLS,
+      globalConcurrencyLimit: env.GLOBAL_CALL_LIMIT,
       dispatchesPerMinute: env.CALLS_PER_MINUTE,
       pollMs: env.DISPATCH_POLL_MS,
       parallelism: env.DIAL_PARALLELISM,
@@ -127,6 +131,7 @@ export const createApiV1 = async (deps: ApiV1Dependencies): Promise<ApiV1> => {
   });
   return {
     router,
+    calls,
     sessionCallRouter: simpleCallRoutes(calls),
     dispatcher,
     keys,

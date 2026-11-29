@@ -56,6 +56,10 @@ test("durable calls survive repository restart, reject stale status, page withou
     await repository.saveCost("CA1", cost);
     assert.deepEqual(await repository.getBillingUsage("CA1"), cost.usage);
     assert.deepEqual((await restarted.get("CA1"))?.cost, cost);
+    const dashboard = await restarted.list({ dashboard: true });
+    assert.ok(dashboard.items.every(call => !call.assistant && !call.tools));
+    assert.deepEqual(dashboard.items.find(call => call.sid === "CA1")?.cost, cost);
+    assert.equal((await restarted.list()).items.find(call => call.sid === "CA-snapshot")?.assistant?.name, "At call start");
     assert.equal(((await restarted.get("CA1"))?.costs?.[0] as { usd: unknown }).usd, null);
     await repository.saveUsage("CA1", { tokens: 42 }, 2);
     await repository.saveUsage("CA1", { tokens: 1 }, 1);

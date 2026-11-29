@@ -1,3 +1,7 @@
+import { buildBrief } from "../../../engine/prompt";
+import { callRequestSchema } from "../../../core/schemas";
+import { createCallSchema, idempotencyKeySchema } from "../schemas/call";
+import type { z } from "zod";
 import { renderCallAgent, normalizeVariables } from "../../../calls/variables";
 import type { SimpleCallBody } from "../schemas/create-call";
 import { createHash, randomUUID } from "node:crypto";
@@ -10,6 +14,8 @@ import type { CallDispatcher, Readiness } from "../../../calls/dispatcher";
 import { effectiveAssistant } from "../../../engine/settings";
 import { callsAdmitted } from "../../../observability/metrics";
 import type { ArtifactKind, MongoCallRepository, StoredCall } from "../../../storage/calls";
+import { QueueFullError } from "../../../storage/call-queue";
+import { logEvent } from "../../../observability/trace";
 import type { CallQueue } from "../../../storage/call-queue";
 import type { ObjectStore } from "../../../storage/objects";
 import type { ToolRepository } from "../../../tools/registry";
@@ -105,12 +111,22 @@ export class CallService {
     }), key);
   }
 
-  async create(body: CreateCallBody, idempotencyKey?: string): Promise<Record<string, unknown>> {
+  async createDashboard(input: z.infer<typeof callRequestSchema>, key?: string) {
+    const parsedKey = idempotencyKeySchema.safeParse(key);
+    if (!parsedKey.success) throw badRequest("Invalid Idempotency-Key.");
+    const number = input.from ? (await this.deps.phoneNumbers.byNumbers([input.from])).get(input.from) : undefined;
+    if (input.from && !number) throw badRequest("Select a phone number owned by your workspace.");
+    const body = createCallSchema.parse({ assistantId: input.agentId, phoneNumberId: number?.id,
+      customer: { number: input.to }, assistantOverrides: { variableValues: input.variables ?? {} } });
+    return this.create(body, parsedKey.data, buildBrief(input.context, input.plannedMinutes));
+  }
+
+  async create(body: CreateCallBody, idempotencyKey?: string, brief = ""): Promise<Record<string, unknown>> {
     this.assertCanAdmit();
     if ((await this.deps.queue.depth()) >= env.MAX_QUEUED_CALLS)
       throw new ApiError(429, "Call queue is full. Retry later.", { "retry-after": "5" });
     const base = await this.baseAssistant(body);
-    if (body.customer) return this.admit(body, body.customer, base, idempotencyKey);
+    if (body.customer) return this.admit(body, body.customer, base, idempotencyKey, brief);
     const customers = body.customers ?? [];
     const results: Record<string, unknown>[] = [];
     const errors: BatchFailure[] = [];
@@ -152,6 +168,7 @@ export class CallService {
     customer: CustomerBody,
     base: { body: AssistantBody; assistantId?: string },
     idempotencyKey?: string,
+    brief = "",
   ): Promise<Record<string, unknown>> {
     const id = randomUUID();
     const { variableValues: _bodyVariables, ...callOverrides } = body.assistantOverrides ?? {};
@@ -179,20 +196,23 @@ export class CallService {
       from: origin.number,
       agent,
       tools,
-      brief: "",
+      brief,
       ...(body.schedulePlan ? { schedulePlan: body.schedulePlan } : {}),
       attempts: 0,
       runAt: Math.max(now, earliest),
-      ...(idempotencyKey ? { idempotencyKey, requestHash: createHash("sha256").update(JSON.stringify({ ...body, customers: undefined, customer })).digest("hex") } : {}),
+      ...(idempotencyKey ? { idempotencyKey, requestHash: createHash("sha256").update(JSON.stringify({ ...body, customers: undefined, customer, brief })).digest("hex") } : {}),
       createdAt: timestamp,
       updatedAt: timestamp,
     });
     if (!replayed) {
       try {
-        await this.deps.queue.enqueue(document.id, document.runAt);
-      } catch {
-        await this.deps.requests.delete(document.id);
-        throw new ApiError(503, "Call queue is unavailable. Retry shortly.");
+        await this.deps.queue.enqueue(document.id, document.runAt, false, env.MAX_QUEUED_CALLS);
+      } catch (error) {
+        if (error instanceof QueueFullError) {
+          await this.deps.requests.fail(document.id, { reason: "call.start.error-queue-full", message: "Call queue is full." });
+          throw new ApiError(429, "Call queue is full. Retry later.", { "retry-after": "5" });
+        }
+        logEvent("callqueue.admission_pending_sync", { callId: document.id });
       }
       callsAdmitted.inc({ scheduled: String(scheduled) });
       this.deps.dispatcher().kick();
