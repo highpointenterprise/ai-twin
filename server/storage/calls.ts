@@ -37,7 +37,7 @@ interface TranscriptDocument { _id: string; callId: string; at: number; role: Tr
 interface UsageDocument { _id: string; callId: string; revision: number; usage: unknown; updatedAt: Date }
 interface UsageSegmentDocument { _id: string; callId: string; producerId: string; revision: number; usage: CallUsage; updatedAt: Date }
 interface CostDocument { userId?: string; assistantId?: string; phoneNumber?: string; phoneNumberId?: string | null; parentCallId?: string | null; occurredAt?: Date; _id: string; callId: string; cost: CallCost; updatedAt: Date; storageRevision?: number }
-export interface CallListOptions { limit?: number; cursor?: string; assistantId?: string; status?: CallStatus }
+export interface CallListOptions { limit?: number; cursor?: string; assistantId?: string; status?: CallStatus; dashboard?: boolean }
 export interface TraceOptions { limit?: number; eventsCursor?: string; transcriptCursor?: string }
 export interface StoredTrace extends CallTraceView {
   pagination: { eventsNextCursor: string | null; transcriptNextCursor: string | null };
@@ -139,7 +139,7 @@ export class MongoCallRepository {
       if (typeof at !== "string") throw new Error("Invalid call cursor.");
       filter.$or = [{ createdAt: { $lt: at } }, { createdAt: at, sid: { $lt: sid } }];
     }
-    const result = await this.calls.find(filter, { projection: { _id: 0 } })
+    const result = await this.calls.find(filter, { projection: options.dashboard ? { _id: 0, assistant: 0, tools: 0 } : { _id: 0 } })
       .sort({ createdAt: -1, sid: -1 }).limit(limit + 1).toArray();
     const items = result.slice(0, limit);
     const last = items.at(-1);

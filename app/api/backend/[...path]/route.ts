@@ -33,7 +33,9 @@ async function proxy(request: Request, { params }: { params: Promise<{ path: str
       const value = response.headers.get(name);
       if (value) outgoing.set(name, value);
     }
-    return new Response(response.body, { status: response.status, headers: outgoing });
+    const body = response.body && response.headers.get("content-type")?.includes("application/json")
+      ? await response.arrayBuffer() : response.body;
+    return new Response(body, { status: response.status, headers: outgoing });
   } catch (error) {
     if (error instanceof Error && error.message === "BodyTooLarge") return Response.json({ error: "Request body is too large." }, { status: 413 });
     if (path[0] === "numbers" && path[1] === "purchase")

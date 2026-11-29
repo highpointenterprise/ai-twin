@@ -84,7 +84,10 @@ export function CallsPanel({
   };
   useEffect(() => {
     let disposed = false;
+    let loading = false;
     const load = async () => {
+      if (loading || disposed) return;
+      loading = true;
       try {
         const response = await fetch(
           `/api/backend/calls?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
@@ -106,7 +109,7 @@ export function CallsPanel({
       } catch (e) {
         if (!disposed)
           onError(e instanceof Error ? e.message : "Cannot load calls.");
-      }
+      } finally { loading = false; }
     };
     void load();
     const loadQueue = () => { void api<{ queued: number; active: number; limit: number }>("/call-queue").then(q => { if (!disposed) setQueue(q); }).catch(() => {}); };

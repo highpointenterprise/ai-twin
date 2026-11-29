@@ -527,7 +527,7 @@ export const createAdminApp = (
           assistantId: z.string().optional(),
         })
         .parse(req.query);
-      const page = await d.calls.list(query);
+      const page = await d.calls.list({ ...query, dashboard: true });
       if (page.nextCursor) res.set("X-Next-Cursor", page.nextCursor);
       return res.json(page.items);
     }),
