@@ -49,6 +49,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: npm run typecheck
       - run: npm test
+      - name: Verify managed meeting media
+        run: |
+          npx playwright install --with-deps chromium
+          npx tsx --test tests/browser/managed-meeting.test.ts
       - run: npm run build:api
       - run: npm run build
 

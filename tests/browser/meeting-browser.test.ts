@@ -217,13 +217,13 @@ test("real WebRTC remote audio reaches the agent as 16 kHz PCM, while child-fram
     throw error;
   }
   assert.ok(
-    audio.every((chunk) => Buffer.from(chunk, "base64").length === 640),
+    audio.every((chunk) => Buffer.from(chunk, "base64").length === 1600),
   );
   assert.deepEqual(errors, []);
   await page.evaluate(() => (window as any).testClosePeer());
 });
 
-test("incoming track capture resamples real browser audio into 20 ms PCM frames", async (t) => {
+test("incoming track capture resamples real browser audio into 50 ms PCM frames", async (t) => {
   const { page, audio, errors } = await media(t);
   await page.evaluate(async () => {
     const child = document.createElement("iframe");
@@ -255,15 +255,15 @@ test("incoming track capture resamples real browser audio into 20 ms PCM frames"
     audio.some((chunk) => {
       const bytes = Buffer.from(chunk, "base64");
       return (
-        bytes.length === 640 &&
-        Array.from({ length: 320 }, (_, i) => bytes.readInt16LE(i * 2)).some(
+        bytes.length === 1600 &&
+        Array.from({ length: 800 }, (_, i) => bytes.readInt16LE(i * 2)).some(
           (n) => Math.abs(n) > 1000,
         )
       );
     }),
   );
   assert.ok(
-    audio.every((chunk) => Buffer.from(chunk, "base64").length === 640),
+    audio.every((chunk) => Buffer.from(chunk, "base64").length === 1600),
   );
   assert.deepEqual(errors, []);
 });
@@ -367,7 +367,7 @@ const record: MeetingRecord = {
 async function fixtureDriver(t: TestContext, body: string) {
   let page!: Page, browser!: Browser;
   const saved = env.MEET_GOOGLE_STORAGE_STATE_PATH;
-  env.MEET_GOOGLE_STORAGE_STATE_PATH = "";
+  env.MEET_GOOGLE_STORAGE_STATE_PATH = "/missing/saved-google-profile.json";
   t.after(() => {
     env.MEET_GOOGLE_STORAGE_STATE_PATH = saved;
   });

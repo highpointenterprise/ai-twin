@@ -17,6 +17,9 @@ export function meetingRoutes(service: MeetingService): Router {
   router.get("/api/meetings/config", (_req, res) =>
     res.set("Cache-Control", "no-store").json(service.readiness()),
   );
+  router.get("/api/meetings/avatars", handle(async (_req, res) =>
+    res.set("Cache-Control", "no-store").json(await service.listAvatars()),
+  ));
   router.get("/api/meetings", (_req, res) => res.json(service.list()));
   router.post(
     "/api/meetings",

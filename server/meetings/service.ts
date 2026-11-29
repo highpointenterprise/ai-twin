@@ -1,5 +1,6 @@
+import { AvatarCatalog } from "./avatar-catalog";
+import { meetingLink } from "../../lib/meeting-links";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { env } from "../../lib/env";
 import {
   meetingInputSchema,
@@ -43,6 +44,8 @@ interface ActiveMeeting {
 export class MeetingService {
   private readonly active = new Map<string, ActiveMeeting>();
   private closed = false;
+  private readonly avatarCatalog = new AvatarCatalog();
+  listAvatars() { return this.avatarCatalog.list(); }
   constructor(
     private readonly deps: {
       store: MeetingStore;
@@ -64,16 +67,17 @@ export class MeetingService {
       "ELEVENLABS_API_KEY",
     ] as const)
       if (!env[name]) missing.push(name);
-    if (!(this.deps.browserReady ?? chromiumAvailable)())
+    if (env.MEETING_TRANSPORT === "managed" && !this.deps.browserReady) {
+      if (!env.RECALL_API_KEY) missing.push("RECALL_API_KEY");
+      if (!env.RECALL_WEBHOOK_SECRET) missing.push("RECALL_WEBHOOK_SECRET");
+      if (!env.PUBLIC_BASE_URL.startsWith("https://")) missing.push("PUBLIC_BASE_URL (HTTPS)");
+    }
+    if ((env.MEETING_TRANSPORT === "browser" || this.deps.browserReady) && !(this.deps.browserReady ?? chromiumAvailable)())
       missing.push(
         "Chromium (install Playwright Chromium or set CHROMIUM_EXECUTABLE_PATH)",
       );
-    if (
-      env.MEET_GOOGLE_STORAGE_STATE_PATH &&
-      !existsSync(env.MEET_GOOGLE_STORAGE_STATE_PATH)
-    )
-      missing.push("MEET_GOOGLE_STORAGE_STATE_PATH (file not found)");
     return {
+      transport: env.MEETING_TRANSPORT,
       missing,
       avatarMissing: env.LIVEAVATAR_API_KEY ? [] : ["LIVEAVATAR_API_KEY"],
       defaultAvatarId: env.LIVEAVATAR_AVATAR_ID,
@@ -112,6 +116,8 @@ export class MeetingService {
   }
   async joinAsync(value: unknown): Promise<MeetingRecord> {
     const input = meetingInputSchema.parse(value);
+    if (input.avatarEnabled && !(await this.listAvatars()).some(avatar => avatar.id === input.avatarId))
+      throw new HttpError(422, "Select an active avatar from the meeting avatar catalog.");
     const agent = await this.deps.agents.get(input.agentId);
     const tools = await this.deps.tools.resolve(agent.toolIds);
     return this.joinPrepared(input, agent, tools);
@@ -119,6 +125,8 @@ export class MeetingService {
   private joinPrepared(input: MeetingInput, config: AgentConfig, definitions: ToolConfig[]): MeetingRecord {
     if (this.closed)
       throw new HttpError(503, "Meeting workers are shutting down.");
+    if (env.MEETING_TRANSPORT === "browser" && meetingLink(input.meetingUrl).platform !== "google_meet")
+      throw new HttpError(422, "Zoom and Teams require managed meeting transport.");
     const agent = effectiveAssistant(config);
     const tools = structuredClone(definitions).filter((t) => t.type === "function");
     const readiness = this.readiness(),
@@ -177,7 +185,8 @@ export class MeetingService {
       await driver.join(
         record,
         {
-          onWaiting: () => this.phase(id, "waiting"),
+          onWaiting: () => { if (this.get(id).phase === "joining") this.phase(id, "waiting"); },
+          onDiagnostic: (event, detail) => trace.log(event, detail),
           onAudio: (audio) => {
             if (this.get(id).phase === "active")
               active.session?.pushAudio(audio);
@@ -226,7 +235,7 @@ export class MeetingService {
         streamSid: id,
         purpose: "meeting" as const,
         direction: "inbound" as const,
-        brief: `You are participating in a Google Meet meeting as ${record.displayName}. Help the customers in real time. Keep spoken responses concise, listen when people interrupt, and do not claim to see screen shares or people: only meeting audio is provided.\n${input.context}`,
+        brief: `You are participating in an online meeting as ${record.displayName}. Help the customers in real time. Keep spoken responses concise, listen when people interrupt, and do not claim to see screen shares or people: only meeting audio is provided.\n${input.context}`,
         deadline: Date.now() + duration * 1000,
         inputAudioFormat: {
           encoding: "pcm_s16le" as const,

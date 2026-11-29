@@ -9,7 +9,7 @@ import {
 } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import type { AgentConfig, CallTraceView } from "../../lib/types";
-import type { MeetingRecord, MeetingReadiness } from "../../lib/meetings";
+import type { MeetingRecord, MeetingReadiness, MeetingAvatar } from "../../lib/meetings";
 import { api } from "./api";
 const terminal = (phase: string) =>
   ["ended", "failed", "needs-login"].includes(phase);
@@ -25,13 +25,31 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
     [busy, setBusy] = useState(false),
     [selected, setSelected] = useState(""),
     [trace, setTrace] = useState<CallTraceView | null>(null);
+  const [avatars, setAvatars] = useState<MeetingAvatar[]>([]),
+    [avatarError, setAvatarError] = useState(""),
+    [loadingAvatars, setLoadingAvatars] = useState(false),
+    [catalogVersion, setCatalogVersion] = useState(0);
+  useEffect(() => {
+    if (!agents.some(agent => agent.id === agentId)) setAgentId(agents[0]?.id ?? "");
+  }, [agents, agentId]);
+  useEffect(() => {
+    if (!avatar) return;
+    let disposed = false;
+    setLoadingAvatars(true); setAvatarError("");
+    void api<MeetingAvatar[]>("/meetings/avatars").then(items => {
+      if (disposed) return;
+      setAvatars(items);
+      setAvatarId(current => items.some(item => item.id === current) ? current : items[0]?.id ?? "");
+    }).catch(error => { if (!disposed) setAvatarError(error.message); })
+      .finally(() => { if (!disposed) setLoadingAvatars(false); });
+    return () => { disposed = true; };
+  }, [avatar, catalogVersion]);
   useEffect(() => {
     let disposed = false;
     void api<MeetingReadiness>("/meetings/config")
       .then((value) => {
         if (!disposed) {
           setConfig(value);
-          setAvatarId(value.defaultAvatarId);
         }
       })
       .catch((e) => {
@@ -43,7 +61,10 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
   }, []);
   useEffect(() => {
     let disposed = false;
+    let refreshing = false;
     const refresh = async () => {
+      if (refreshing) return;
+      refreshing = true;
       try {
         const list = await api<MeetingRecord[]>("/meetings");
         if (!disposed) setRecords(list);
@@ -56,7 +77,7 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
       } catch (e) {
         if (!disposed)
           setError(e instanceof Error ? e.message : "Could not load meetings.");
-      }
+      } finally { refreshing = false; }
     };
     void refresh();
     const timer = setInterval(() => void refresh(), 2000);
@@ -113,7 +134,7 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
       )}
       <Card>
         <CardHeader>
-          <CardTitle>Send an agent to Google Meet</CardTitle>
+          <CardTitle>Send an agent to a meeting</CardTitle>
         </CardHeader>
         <CardContent>
           <form
@@ -145,12 +166,12 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
                   onChange={(e) => setAvatar(e.target.value === "avatar")}
                 >
                   <option value="voice">Voice only</option>
-                  <option value="avatar">HeyGen avatar</option>
+                  <option value="avatar">Live avatar</option>
                 </select>
               </label>
             </div>
             <label>
-              Google Meet link
+              Meeting invitation link
               <Input
                 type="url"
                 placeholder="https://meet.google.com/abc-defg-hij"
@@ -160,15 +181,22 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
               />
             </label>
             {avatar && (
-              <label>
-                HeyGen LiveAvatar ID
-                <Input
-                  value={avatarId}
-                  onChange={(e) => setAvatarId(e.target.value)}
-                  placeholder="Your LiveAvatar avatar ID"
-                  required
-                />
-              </label>
+              <div className="fields">
+                <label>
+                  LiveAvatar
+                  <select value={avatarId} onChange={e => setAvatarId(e.target.value)} disabled={loadingAvatars} required>
+                    <option value="">{loadingAvatars ? "Loading avatars…" : "Select an avatar"}</option>
+                    {avatars.map(item => <option key={item.id} value={item.id}>{item.name} — {item.id}</option>)}
+                  </select>
+                </label>
+                {avatars.find(item => item.id === avatarId)?.previewUrl && (
+                  <a href={avatars.find(item => item.id === avatarId)!.previewUrl!} target="_blank" rel="noopener noreferrer">Preview selected avatar</a>
+                )}
+                {avatarError && <p role="alert" className="error">{avatarError}</p>}
+                {!loadingAvatars && !avatars.length && !avatarError && <p className="hint">No active avatars are available.</p>}
+                <Button type="button" variant="outline" disabled={loadingAvatars} onClick={() => setCatalogVersion(value => value + 1)}>Refresh avatars</Button>
+                <p className="hint">Uses the selected avatar's appearance with your assistant's voice. Avatar usage is billed separately.</p>
+              </div>
             )}
             <label>
               Meeting context (optional)
@@ -178,14 +206,15 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
                 placeholder="What should the agent help the customer with?"
               />
             </label>
+            <p className="hint">Google Meet, Zoom, and Microsoft Teams invitation links are supported by managed transport.</p>
             <p className="hint">
               Uses your assistant's prompt, voice and custom functions. The host
-              may need to admit the agent.
+              may need to admit the agent. No Google login or saved browser profile is used. Guest access and audio permissions must be allowed by the host.
             </p>
             {!!missing.length && (
               <p className="hint">Server setup needed: {missing.join(", ")}.</p>
             )}
-            <Button type="submit" disabled={busy || !agentId}>
+            <Button type="submit" disabled={busy || !agentId || !config || missing.length > 0 || (avatar && (loadingAvatars || !avatarId || !!avatarError))}>
               {busy ? "Working…" : "Send agent"}
             </Button>
           </form>

@@ -1,4 +1,5 @@
 import express from "express";
+import { verifyMeetingWebhook } from "../meetings/managed-auth";
 import { healthHandler, type HealthReport } from "../runtime/health";
 import { env } from "../../lib/env";
 import type { MailQueue } from "../auth/mail";
@@ -67,6 +68,21 @@ export function createWorkspaceGateway(auth: AuthStore, secret: string, pool: Wo
     proxy(req, res, ports.public, req.originalUrl, true);
   }));
   publicApp.use(apiPaths, apiErrorHandler);
+  publicApp.post("/meetings/events", express.raw({ type: "application/json", limit: "128kb" }), async (req, res) => {
+    if (!Buffer.isBuffer(req.body) || !verifyMeetingWebhook(env.RECALL_WEBHOOK_SECRET, req.headers, req.body)) { res.sendStatus(401); return; }
+    try {
+      const event = JSON.parse(req.body.toString());
+      const owner = event?.data?.bot?.metadata?.workspaceUserId;
+      if (typeof owner !== "string" || !/^[a-f0-9-]{36}$/i.test(owner)) { res.sendStatus(400); return; }
+      const ports = await pool.get(owner, false);
+      const upstream = httpRequest({ hostname: "127.0.0.1", port: ports.public, method: "POST", path: "/meetings/events", headers: { ...req.headers, host: `127.0.0.1:${ports.public}` } }, response => {
+        res.status(response.statusCode || 502); response.pipe(res);
+      });
+      upstream.setTimeout(10000, () => upstream.destroy());
+      upstream.on("error", () => { if (!res.headersSent) res.sendStatus(503); else res.end(); });
+      upstream.end(req.body);
+    } catch { res.sendStatus(503); }
+  });
   publicApp.use("/workspaces/:userId", async (req, res) => {
     try {
       const ports = await pool.get(req.params.userId, false);
@@ -79,7 +95,7 @@ export function createWorkspaceGateway(auth: AuthStore, secret: string, pool: Wo
 
 export function attachWorkspaceMedia(server: Server, pool: WorkspaceResolver) {
   server.on("upgrade", async (req, socket, head) => {
-    const match = /^\/workspaces\/([a-f0-9-]{36})(\/media(?:\?.*)?)$/i.exec(req.url || "");
+    const match = /^\/workspaces\/([a-f0-9-]{36})(\/(?:media(?:\?.*)?|meeting-media\/[a-f0-9-]{36}))$/i.exec(req.url || "");
     if (!match) { socket.destroy(); return; }
     try {
       const ports = await pool.get(match[1], false);
