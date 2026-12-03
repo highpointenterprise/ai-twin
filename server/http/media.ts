@@ -50,9 +50,12 @@ export function attachMediaServer(
   },
 ): WebSocketServer {
   const wss = new WebSocketServer({
-    server,
-    path: "/media",
+    noServer: true,
     maxPayload: 64 * 1024,
+  });
+  server.on("upgrade", (req, socket, head) => {
+    if ((req.url || "/").split("?")[0] !== "/media") return;
+    wss.handleUpgrade(req, socket, head, ws => wss.emit("connection", ws, req));
   });
   const liveConnections = new Map<string, { contextId: string; close: () => Promise<void> }>();
   wss.on("connection", (socket) => {

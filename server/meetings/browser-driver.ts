@@ -137,9 +137,6 @@ export class GoogleMeetBrowserDriver implements MeetingDriver {
       viewport: { width: 1280, height: 800 },
       permissions: ["microphone", "camera"],
       bypassCSP: true,
-      ...(env.MEET_GOOGLE_STORAGE_STATE_PATH
-        ? { storageState: env.MEET_GOOGLE_STORAGE_STATE_PATH }
-        : {}),
     });
     await this.context.addInitScript({ content: assets.media });
     const page = await this.context.newPage();
@@ -213,7 +210,7 @@ export class GoogleMeetBrowserDriver implements MeetingDriver {
             .catch(() => false))
         )
           throw new MeetingLoginRequired(
-            "This meeting requires a Google login. Configure an authorized browser session and try again.",
+            "This meeting requires authenticated participants. Ask the host to allow guests; the agent does not sign in to Google.",
           );
         if (
           await page
@@ -270,7 +267,7 @@ export class GoogleMeetBrowserDriver implements MeetingDriver {
       const message = error instanceof Error ? error.message : "";
       if (/host did not admit|Google Meet denied/.test(message)) throw error;
       throw new Error(
-        "Could not join Google Meet. Check the link, browser login, network/WebRTC access and host admission.",
+        "Could not join Google Meet. Check the link, guest access, network/WebRTC access and host admission.",
       );
     } finally {
       signal.removeEventListener("abort", abort);

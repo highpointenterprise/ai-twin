@@ -42,6 +42,8 @@ export function normalizeEndedReason(raw?: string): string {
 export const outcomeLabels = {
   completed: "Completed",
   voicemail: "Voicemail",
+  "voicemail-unavailable": "Mailbox unavailable",
+  "transfer-timeout": "Transfer timed out",
   busy: "Busy",
   "no-answer": "No answer",
   canceled: "Canceled",
@@ -96,7 +98,9 @@ export function callOutcome(call: {
   if (!["completed", "failed", "ended"].includes(call.status)) return undefined;
   const reason = callEndedReasonFor(call);
   let outcome: CallOutcome = "unknown";
-  if (reason === "voicemail") outcome = "voicemail";
+  if (reason === "voicemail-unavailable") outcome = "voicemail-unavailable";
+  else if (call.endedReason === "transfer-wait-timeout") outcome = "transfer-timeout";
+  else if (reason === "voicemail") outcome = "voicemail";
   else if (reason === "customer-busy") outcome = "busy";
   else if (reason === "customer-did-not-answer") outcome = "no-answer";
   else if (reason === "manually-canceled") outcome = "canceled";

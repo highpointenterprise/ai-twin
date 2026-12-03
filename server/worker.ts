@@ -57,6 +57,9 @@ import { metrics } from "./observability/metrics";
 import { MeetingService } from "./meetings/service";
 import { MeetingStore } from "./meetings/store";
 import { GoogleMeetBrowserDriver } from "./meetings/browser-driver";
+import { ManagedMeetingDriver } from "./meetings/managed-driver";
+import { ManagedMeetingTransport } from "./meetings/managed-transport";
+import express from "express";
 import { createLiveAvatar } from "./meetings/liveavatar";
 import { AuthStore } from "./auth/store";
 import { createAuthRouter, requireUser } from "./auth/routes";
@@ -280,12 +283,17 @@ async function main(): Promise<void> {
       await artifacts.enqueue(sid, `final-v${call.storageRevision ?? 0}`, 5000);
   };
 
+  const meetingCapacity = new RedisCallState(redis, `${env.REDIS_PREFIX}:{meetings}`, `${env.GLOBAL_REDIS_PREFIX}:{calls}`, env.GLOBAL_CALL_LIMIT);
+  const meetingTransport = new ManagedMeetingTransport(() => new ManagedMeetingDriver(undefined, {
+    reserve: id => meetingCapacity.reserve(id, env.MAX_CONCURRENT_MEETINGS),
+    release: id => meetingCapacity.release(id),
+  }));
   const meetings = new MeetingService({
     store: new MeetingStore(join(env.DATA_DIR, "meetings.json")),
     agents: store,
     tools,
     engine,
-    drivers: () => new GoogleMeetBrowserDriver(),
+    drivers: () => env.MEETING_TRANSPORT === "managed" ? meetingTransport.create() : new GoogleMeetBrowserDriver(),
     avatars: createLiveAvatar,
     traces: new TraceStore(),
   });
@@ -344,7 +352,8 @@ async function main(): Promise<void> {
     traces,
     contexts,
   });
-  const publicServer = createServer(createRootApp(api, createPublicApp(deps)));
+  const publicServer = createServer(express().use(meetingTransport.router()).use(createRootApp(api, createPublicApp(deps))));
+  const meetingMedia = meetingTransport.attach(publicServer);
   const media = attachMediaServer(publicServer, {
     factory: (init) =>
       init.purpose === "warm-consultation"
@@ -445,6 +454,7 @@ async function main(): Promise<void> {
       const publicClosed = closeHttp(publicServer);
       const adminClosed = closeHttp(admin);
       await meetings.shutdown();
+      meetingMedia.close();
       warmTransfers.shutdown();
       dtmf.shutdown();
       openings.close();

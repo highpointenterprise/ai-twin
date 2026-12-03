@@ -45,7 +45,7 @@ const holdCue =
 const transferCue = /\b(?:(?:your|the) call (?:is (?:now )?being|will (?:now )?be|has been) (?:transferred|forwarded|connected)|(?:i(?:'m| am)|we(?:'re| are)) (?:now )?(?:transferring|connecting) you|(?:transferring|connecting) (?:your|the) call)\b/i;
 const humanCue =
   /^(?:(?:well|yes|okay)[,.! ]+)?(?:hello|hi|hey|yes\??$|how (?:can|may) I help|who(?:'s| is) (?:this|calling)|what.{0,15}calling|(?:this is |it's |it is )?[\p{L} '-]{1,35} speaking\b|I (?:need|want|can|am|was|would|don't|do not)|can (?:you|I)|sorry|thanks|thank you for (?:waiting|holding))/iu;
-const recordingInvitation = /\b(?:leave|record) (?:me |us |your |a |the )?(?:short |brief |voice )?message\b/i;
+const recordingInvitation = /\b(?:leave|record) (?:me |us |your |a |an |the )?(?:short |brief |voice |additional )?message\b/i;
 const optionalMailboxMenu = /\b(?:more options|call\s?back number|(?:review|re-?record|delete|send|save) (?:your |the |this )?message|(?:finished|done) recording)\b/i;
 
 function directRecordingGreeting(value: string): boolean {
@@ -61,6 +61,13 @@ export function classifyAnswer(text: string, screening = false): Decision {
   const value = text.slice(-4000).trim();
   if (!value) return { kind: "unknown", confidence: 0, evidence: "empty" };
   const menus = value.match(menuCue)?.length ?? 0;
+  const quotedAnnouncement = /\b(?:said|says|heard|mentioned|discuss|talk about)\b/i.test(value);
+  if (!quotedAnnouncement && /\b(?:voice\s?mail(?:box)?|mailbox).{0,45}(?:full|not (?:yet )?(?:been )?set up|not available|cannot accept|can't accept)\b/i.test(value))
+    return { kind: "voicemail", confidence: 0.99, evidence: "mailbox-unavailable" };
+  if (screening && /^(?:thanks|thank you)(?:[,! .]+[\p{L}'-]+){0,3}[.! ]*$/iu.test(value))
+    return { kind: "unknown", confidence: 0.9, evidence: "screening-acknowledgement" };
+  if (!quotedAnnouncement && /\b(?:your|the) call (?:has been|is being|will be) (?:forwarded|sent|transferred) to (?:a |the )?voice[\s.\-–—]*$/i.test(value))
+    return { kind: "voicemail", confidence: 0.78, evidence: "truncated-voicemail-forwarding" };
   if (
     screenCue.test(value) ||
     (screening && /who(?:'s| is) calling/i.test(value))
@@ -79,12 +86,12 @@ export function classifyAnswer(text: string, screening = false): Decision {
       evidence: "keypad-menu",
     };
   const message =
-    /\b(?:please |you (?:can|may) )?(?:leave|record) (?:me |us |your |a |the )?(?:short |brief |voice )?message\b/i.test(
+    /\b(?:please |you (?:can|may) )?(?:leave|record) (?:me |us |your |a |an |the )?(?:short |brief |voice |additional )?message\b/i.test(
       value,
     );
   const tone = /\b(?:after|at) (?:the )?(?:tone|beep)\b/i.test(value);
   const mailbox =
-    /\b(?:you(?:'ve| have) reached.{0,70}(?:voicemail|mailbox)|(?:mailbox|voicemail).{0,25}(?:full|not (?:set up|available))|(?:your|the) call has been (?:forwarded|sent).{0,45}(?:voicemail|voice message|messaging system))\b/i.test(
+    /\b(?:you(?:'ve| have) reached.{0,70}(?:voicemail|mailbox)|(?:mailbox|voicemail).{0,25}(?:full|not (?:set up|available))|(?:your|the) call has been (?:forwarded|sent).{0,45}(?:voice\s?mail|voice message|messaging system))\b/i.test(
       value,
     );
   const unavailable =
@@ -95,7 +102,7 @@ export function classifyAnswer(text: string, screening = false): Decision {
     /\b(?:said|says|say|heard|mentioned|discuss|talk about).{0,15}(?:voicemail|leave.{0,5}message)\b/i.test(
       value,
     );
-  if (mailbox || (message && (tone || unavailable) && !quoted))
+  if ((mailbox && !quotedAnnouncement) || (message && (tone || unavailable) && !quoted))
     return {
       kind: "voicemail",
       confidence: 0.98,
@@ -286,6 +293,13 @@ export class CallHandling {
       text,
       this.screeningEncountered && this.state.startsWith("screening"),
     );
+    if (final && decision.evidence === "truncated-voicemail-forwarding") {
+      decision = { ...decision, confidence: 0.9 };
+    }
+    if (decision.evidence === "mailbox-unavailable" && this.outbound && this.agent.voicemailDetection.enabled)
+      return final ? this.finish("voicemail-unavailable", now) : { action: "wait" };
+    if (decision.evidence === "screening-acknowledgement") return { action: "wait" };
+    if (final && decision.evidence === "transfer-announcement") this.voicemailCandidateAt = -Infinity;
     if (
       (this.state === "voicemail" || this.state === "voicemail-speaking") &&
       decision.kind === "ivr" && optionalMailboxMenu.test(text)

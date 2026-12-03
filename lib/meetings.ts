@@ -1,29 +1,12 @@
 import { z } from "zod";
+import { meetingLink } from "./meeting-links";
 
 export const meetingInputSchema = z.object({
   agentId: z.string().uuid(),
-  meetingUrl: z
-    .string()
-    .url()
-    .refine((value) => {
-      try {
-        const url = new URL(value);
-        return (
-          url.protocol === "https:" &&
-          url.hostname === "meet.google.com" &&
-          !url.port &&
-          !url.username &&
-          !url.password &&
-          /^\/[a-z]{3}-[a-z]{4}-[a-z]{3}\/?$/.test(url.pathname)
-        );
-      } catch {
-        return false;
-      }
-    }, "Use a Google Meet link such as https://meet.google.com/abc-defg-hij.")
-    .transform((value) => {
-      const u = new URL(value);
-      return `https://meet.google.com${u.pathname.replace(/\/$/, "")}`;
-    }),
+  meetingUrl: z.string().max(4096).transform((value, ctx) => {
+    try { return meetingLink(value).url; }
+    catch { ctx.addIssue({ code: "custom", message: "Use a Google Meet, Zoom, or Microsoft Teams invitation link." }); return z.NEVER; }
+  }),
   displayName: z.string().trim().min(1).max(80).optional(),
   avatarEnabled: z.boolean().default(false),
   avatarId: z.string().trim().max(200).default(""),
@@ -51,8 +34,15 @@ export interface MeetingRecord extends MeetingInput {
   updatedAt: number;
 }
 export interface MeetingReadiness {
+  transport?: "managed" | "browser";
   missing: string[];
   avatarMissing: string[];
   defaultAvatarId: string;
   maxConcurrentMeetings: number;
+}
+
+export interface MeetingAvatar {
+  id: string;
+  name: string;
+  previewUrl: string | null;
 }

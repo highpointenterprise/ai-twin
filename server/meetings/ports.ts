@@ -6,6 +6,7 @@ export interface AvatarRoom {
   token: string;
 }
 export interface MeetingDriverEvents {
+  onDiagnostic?: (event: string, detail: Record<string, string | number | boolean>) => void;
   onWaiting: () => void;
   onAudio: (pcm16kBase64: string) => void;
   onMark: (name: string) => void;
