@@ -1,3 +1,5 @@
+import type { MeetingJournal } from "./journal";
+import type { TraceOptions } from "../storage/calls";
 import { AvatarCatalog } from "./avatar-catalog";
 import { meetingLink } from "../../lib/meeting-links";
 import { randomUUID } from "node:crypto";
@@ -49,6 +51,7 @@ export class MeetingService {
   constructor(
     private readonly deps: {
       store: MeetingStore;
+      journal?: MeetingJournal;
       agents: AgentRepository;
       tools: ToolRepository;
       engine: EngineDeps;
@@ -99,6 +102,13 @@ export class MeetingService {
         "No trace is available after this backend restart.",
       );
     return trace.view();
+  }
+  async persistedTrace(id: string, options: TraceOptions = {}) {
+    this.get(id);
+    if (!this.deps.journal) return this.trace(id);
+    await this.deps.journal.flush();
+    await this.deps.traces.flush();
+    return this.deps.journal.trace(id, options);
   }
   join(value: unknown): MeetingRecord {
     const input = meetingInputSchema.parse(value);
@@ -182,6 +192,8 @@ export class MeetingService {
       void this.stop(id, "Meeting admission timed out.", "failed");
     }, input.joinTimeoutSeconds * 1000);
     void (async () => {
+      await this.deps.journal?.flush();
+      controller.signal.throwIfAborted();
       await driver.join(
         record,
         {
@@ -297,6 +309,12 @@ export class MeetingService {
           () => active.avatar?.stop(),
         ].map((cleanup) => Promise.resolve().then(cleanup)),
       );
+      results.forEach((result, index) => {
+        if (result.status === "rejected") this.deps.traces.for(id).log("meeting.cleanup_failed", {
+          component: ["output", "conversation", "transport", "avatar"][index],
+          message: result.reason instanceof Error ? result.reason.message : "Cleanup failed",
+        });
+      });
       const cleanupFailed = results.some((r) => r.status === "rejected");
       this.deps.store.update(
         id,
@@ -308,6 +326,8 @@ export class MeetingService {
       this.deps.traces.for(id).log("meeting.ended", { reason, cleanupFailed });
       this.deps.traces.for(id).finish();
       this.active.delete(id);
+      await this.deps.traces.flush();
+      await this.deps.journal?.flush();
     });
     return active.stopPromise;
   }
@@ -324,5 +344,7 @@ export class MeetingService {
         this.stop(id, "Server shutting down."),
       ),
     );
+    await this.deps.traces.flush();
+    await this.deps.journal?.flush();
   }
 }

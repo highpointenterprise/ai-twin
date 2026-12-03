@@ -71,11 +71,15 @@ const avatar = async (url: string, token: string) => {
 socket.onopen = () => send({ type: "auth", token });
 socket.onmessage = async ({ data }) => {
   let message: { type: string; audio?: string; name?: string; id?: string; speaking?: boolean; room?: { url: string; token: string } };
+  let stage = "decode-message";
   try {
     message = JSON.parse(data);
+    stage = message.type;
     if (message.type === "authenticated") {
       await Promise.all([output.resume(), input.resume()]);
+      stage = "microphone-access";
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: false });
+      stage = "audio-capture-worklet";
       const worklet = `class Capture extends AudioWorkletProcessor { constructor(){super();this.samples=new Int16Array(800);this.used=0;} process(inputs){const channels=inputs[0];if(!channels?.length)return true;for(let i=0;i<channels[0].length;i++){let value=0;for(const channel of channels)value+=channel[i]||0;value/=channels.length;this.samples[this.used++]=Math.max(-32768,Math.min(32767,Math.round(value*32767)));if(this.used===800){this.port.postMessage(this.samples.buffer,[this.samples.buffer]);this.samples=new Int16Array(800);this.used=0;}}return true;}}registerProcessor('meeting-capture',Capture);`;
       const blob = URL.createObjectURL(new Blob([worklet], { type: "text/javascript" }));
       try { await input.audioWorklet.addModule(blob); } finally { URL.revokeObjectURL(blob); }
@@ -101,7 +105,7 @@ socket.onmessage = async ({ data }) => {
     else if (message.type === "speaking") { speaking = !!message.speaking; avatarGain.gain.value = speaking ? 1 : 0; }
     else if (message.type === "avatar" && message.room) { await avatar(message.room.url, message.room.token); send({ type: "ack", id: message.id, ok: true }); }
     else if (message.type === "drain") { await drain(); send({ type: "ack", id: message.id, ok: true }); }
-  } catch { send({ type: "error" }); }
+  } catch (error) { send({ type: "error", stage, errorName: error instanceof Error ? error.name : "Error" }); }
 };
 socket.onclose = () => { clear(); void room?.disconnect(); void input.close(); void output.close(); };
 socket.onerror = () => socket.close();

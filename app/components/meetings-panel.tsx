@@ -8,8 +8,10 @@ import {
   CardContent,
 } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
-import type { AgentConfig, CallTraceView } from "../../lib/types";
+import type { AgentConfig } from "../../lib/types";
 import type { MeetingRecord, MeetingReadiness, MeetingAvatar } from "../../lib/meetings";
+import { useCallTrace } from "./use-call-trace";
+import { CallLog, downloadCallLogs } from "./call-log";
 import { api } from "./api";
 const terminal = (phase: string) =>
   ["ended", "failed", "needs-login"].includes(phase);
@@ -23,8 +25,8 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
     [config, setConfig] = useState<MeetingReadiness | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [selected, setSelected] = useState(""),
-    [trace, setTrace] = useState<CallTraceView | null>(null);
+    [selected, setSelected] = useState("");
+  const { trace, error: logError, loading: logsLoading } = useCallTrace(selected, "meetings");
   const [avatars, setAvatars] = useState<MeetingAvatar[]>([]),
     [avatarError, setAvatarError] = useState(""),
     [loadingAvatars, setLoadingAvatars] = useState(false),
@@ -68,12 +70,6 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
       try {
         const list = await api<MeetingRecord[]>("/meetings");
         if (!disposed) setRecords(list);
-        if (selected) {
-          const value = await api<CallTraceView>(
-            `/meetings/${selected}/trace`,
-          ).catch(() => null);
-          if (!disposed) setTrace(value);
-        }
       } catch (e) {
         if (!disposed)
           setError(e instanceof Error ? e.message : "Could not load meetings.");
@@ -85,7 +81,7 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
       disposed = true;
       clearInterval(timer);
     };
-  }, [selected]);
+  }, []);
   const join = async () => {
     setBusy(true);
     setError("");
@@ -102,7 +98,6 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
         ...list.filter((r) => r.id !== meeting.id),
       ]);
       setSelected(meeting.id);
-      setTrace(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not send the agent.");
     } finally {
@@ -259,7 +254,6 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
                             size="sm"
                             onClick={() => {
                               setSelected(r.id);
-                              setTrace(null);
                             }}
                           >
                             Details
@@ -288,9 +282,14 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
       {selected && (
         <Card>
           <CardHeader>
-            <CardTitle>Conversation</CardTitle>
+            <CardTitle>Meeting logs and conversation</CardTitle>
           </CardHeader>
           <CardContent>
+            <p className="hint">Meeting ID: {selected}</p>
+            {logsLoading && <p role="status">Loading all meeting logs…</p>}
+            {logError && <p role="alert" className="error">{logError}</p>}
+            <Button type="button" variant="outline" disabled={!trace || logsLoading || !!logError} onClick={() => trace && downloadCallLogs(selected, trace.events)}>Download all logs</Button>
+            {trace && <CallLog key={selected} events={trace.events} />}
             {trace?.transcript.length ? (
               <ol className="transcript">
                 {trace.transcript.map((line, i) => (

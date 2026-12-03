@@ -1,3 +1,4 @@
+import { meetingProviderError } from "./provider-error";
 import { env } from "../../lib/env";
 import type { MeetingRecord } from "../../lib/meetings";
 import { meetingLink } from "../../lib/meeting-links";
@@ -17,8 +18,8 @@ export class ManagedMeetingApi {
       return null;
     }
     if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error(`Meeting provider request failed (${response.status}). Check account access, balance, and meeting permissions.`);
+      const detail = await meetingProviderError(response);
+      throw new Error(`Meeting provider request failed (${response.status}): ${detail || "Check account access, balance, and meeting permissions."}`);
     }
     return response.status === 204 ? null : response.json();
   }
@@ -28,15 +29,15 @@ export class ManagedMeetingApi {
       meeting_url: meeting.meetingUrl,
       bot_name: meeting.displayName,
       variant: { [platform]: "web_4_core" },
-      output_media: { [meeting.avatarEnabled ? "camera" : "audio"]: { kind: "webpage", config: { url: pageUrl } } },
+      output_media: { camera: { kind: "webpage", config: { url: pageUrl } } },
       automatic_leave: {
         waiting_room_timeout: meeting.joinTimeoutSeconds,
         noone_joined_timeout: meeting.joinTimeoutSeconds,
-        everyone_left_timeout: { timeout: 15, activate_after: 0 },
+        everyone_left_timeout: { timeout: 15, activate_after: 1 },
         in_call_not_recording_timeout: 120,
         in_call_recording_timeout: meeting.maxDurationSeconds,
         recording_permission_denied_timeout: 30,
-        silence_detection: { timeout: meeting.idleTimeoutSeconds, activate_after: 0 },
+        silence_detection: { timeout: meeting.idleTimeoutSeconds, activate_after: 1 },
       },
       metadata: { workspaceUserId: env.WORKSPACE_USER_ID, meetingId: meeting.id },
     }) as { id?: string };
