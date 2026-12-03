@@ -51,7 +51,10 @@ test("managed bot uses custom webpage media, bounded duration, and no Google aut
   let payload: any;
   const api = new ManagedMeetingApi(async (_url, options) => { payload = JSON.parse(String(options?.body)); return Response.json({ id }); });
   await api.create(meeting, "https://api.example/meetings/agent/id#temporary-token");
-  assert.equal(payload.output_media.audio.kind, "webpage");
+  assert.equal(payload.output_media.camera.kind, "webpage");
+  assert.equal(payload.output_media.audio, undefined);
+  assert.equal(payload.automatic_leave.everyone_left_timeout.activate_after, 1);
+  assert.equal(payload.automatic_leave.silence_detection.activate_after, 1);
   assert.equal(payload.variant.google_meet, "web_4_core");
   assert.equal(payload.google_meet, undefined);
   assert.equal(payload.automatic_leave.in_call_recording_timeout, meeting.maxDurationSeconds);

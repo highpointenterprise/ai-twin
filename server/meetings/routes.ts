@@ -31,7 +31,11 @@ export function meetingRoutes(service: MeetingService): Router {
   );
   router.get(
     "/api/meetings/:id/trace",
-    handle((req, res) => res.json(service.trace(req.params.id))),
+    handle(async (req, res) => res.set("Cache-Control", "no-store").json(await service.persistedTrace(req.params.id, {
+      limit: Number(req.query.limit) || 500,
+      eventsCursor: typeof req.query.eventsCursor === "string" ? req.query.eventsCursor : undefined,
+      transcriptCursor: typeof req.query.transcriptCursor === "string" ? req.query.transcriptCursor : undefined,
+    }))),
   );
   router.post(
     "/api/meetings/:id/end",

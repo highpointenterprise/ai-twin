@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import type { CallTraceView } from "../../lib/types";
 import { loadCallTrace } from "../../lib/call-trace";
 
-export function useCallTrace(sid: string) {
+export function useCallTrace(sid: string, resource: "calls" | "meetings" = "calls") {
   const [state, setState] = useState<{
     sid: string;
     trace: CallTraceView | null;
@@ -22,7 +22,7 @@ export function useCallTrace(sid: string) {
         const next = await loadCallTrace(
           async (query) => {
             const response = await fetch(
-              `/api/backend/calls/${encodeURIComponent(sid)}/trace?${query}`,
+              `/api/backend/${resource}/${encodeURIComponent(sid)}/trace?${query}`,
               { signal: controller.signal, cache: "no-store" },
             );
             if (!response.ok)
@@ -52,6 +52,6 @@ export function useCallTrace(sid: string) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [sid]);
+  }, [sid, resource]);
   return state.sid === sid ? state : { trace: null, error: "", loading: !!sid };
 }

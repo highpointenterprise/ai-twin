@@ -55,6 +55,7 @@ import { createApiV1, createRootApp } from "./api/v1";
 import { CallRecordings } from "./recordings/service";
 import { metrics } from "./observability/metrics";
 import { MeetingService } from "./meetings/service";
+import { MeetingJournal } from "./meetings/journal";
 import { MeetingStore } from "./meetings/store";
 import { GoogleMeetBrowserDriver } from "./meetings/browser-driver";
 import { ManagedMeetingDriver } from "./meetings/managed-driver";
@@ -288,14 +289,18 @@ async function main(): Promise<void> {
     reserve: id => meetingCapacity.reserve(id, env.MAX_CONCURRENT_MEETINGS),
     release: id => meetingCapacity.release(id),
   }));
+  const meetingJournal = new MeetingJournal(db, env.WORKSPACE_USER_ID);
+  await meetingJournal.initialize();
+  const meetingRecords = await meetingJournal.list();
   const meetings = new MeetingService({
-    store: new MeetingStore(join(env.DATA_DIR, "meetings.json")),
+    journal: meetingJournal,
+    store: new MeetingStore(join(env.DATA_DIR, "meetings.json"), record => meetingJournal.save(record), meetingRecords.length ? meetingRecords : undefined),
     agents: store,
     tools,
     engine,
     drivers: () => env.MEETING_TRANSPORT === "managed" ? meetingTransport.create() : new GoogleMeetBrowserDriver(),
     avatars: createLiveAvatar,
-    traces: new TraceStore(),
+    traces: new TraceStore(meetingJournal),
   });
   const deps: HttpDeps = {
     dtmf,

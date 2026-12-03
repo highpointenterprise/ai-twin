@@ -9,6 +9,8 @@ import type {
 import { UsageMeter } from "../billing/meter";
 import { safeDetail, writeDiagnostic } from "./diagnostics";
 
+export type TraceRepository = Pick<MongoCallRepository, "appendEvent" | "appendTranscript"> & Partial<Pick<MongoCallRepository, "saveUsageSegment">>;
+
 type Detail = TraceEvent["detail"];
 
 const MAX_EVENTS = 600;
@@ -36,9 +38,9 @@ export class CallTrace {
     this.usageTimer = undefined;
     const snapshot = this.usage.snapshot(),
       revision = ++this.usageRevision;
-    if (this.repository)
+    if (this.repository?.saveUsageSegment)
       this.pending.enqueue(async () =>
-        this.repository!.saveUsageSegment(
+        this.repository!.saveUsageSegment!(
           this.sid,
           this.usageProducerId,
           snapshot,
@@ -49,10 +51,10 @@ export class CallTrace {
 
   constructor(
     private readonly sid: string,
-    private readonly repository?: MongoCallRepository,
+    private readonly repository?: TraceRepository,
     private readonly pending = new PendingWrites(),
   ) {
-    if (this.repository)
+    if (this.repository?.saveUsageSegment)
       this.usage.subscribe(() => {
         this.usageTimer ??= setTimeout(this.saveUsage, 1000);
         this.usageTimer.unref();
@@ -134,7 +136,7 @@ export class CallTrace {
 export class TraceStore {
   private readonly traces = new Map<string, CallTrace>();
   private readonly pending = new PendingWrites();
-  constructor(private readonly repository?: MongoCallRepository) {}
+  constructor(private readonly repository?: TraceRepository) {}
   async flush(): Promise<void> {
     for (const trace of this.traces.values()) trace.flushUsage();
     await this.pending.flush();

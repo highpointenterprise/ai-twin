@@ -20,6 +20,8 @@ export class ManagedMeetingDriver implements MeetingDriver {
   private leaseTimer?: NodeJS.Timeout;
   private leaseUpdate?: Promise<boolean>;
   private leaseId = "";
+  private receivedPackets = 0;
+  private sentPackets = 0;
   private lastSeen = Date.now();
   private pending = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
   private marks = new Set<string>();
@@ -30,6 +32,7 @@ export class ManagedMeetingDriver implements MeetingDriver {
 
   async join(meeting: MeetingRecord, events: MeetingDriverEvents, signal: AbortSignal): Promise<void> {
     this.events = events;
+    events.onDiagnostic?.("meeting.capacity_requested", { region: env.RECALL_REGION, avatar: meeting.avatarEnabled });
     signal.throwIfAborted();
     this.leaseId = `meeting:${meeting.id}`;
     if (this.capacity) {
@@ -48,6 +51,7 @@ export class ManagedMeetingDriver implements MeetingDriver {
     signal.addEventListener("abort", abort, { once: true });
     try {
       const url = `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}/meetings/agent/${meeting.id}#${this.token}`;
+      events.onDiagnostic?.("meeting.provider_create_requested", { region: env.RECALL_REGION, joinTimeoutSeconds: meeting.joinTimeoutSeconds });
       this.creating = this.api.create(meeting, url);
       this.botId = await this.creating;
       events.onDiagnostic?.("meeting.bot_created", { botId: this.botId, provider: "recall" });
@@ -61,14 +65,15 @@ export class ManagedMeetingDriver implements MeetingDriver {
   connect(socket: WebSocket, token: string): boolean {
     const actual = Buffer.from(token), expected = Buffer.from(this.token);
     if (this.closed || this.socket || actual.length !== expected.length || !timingSafeEqual(actual, expected)) return false;
+    this.events?.onDiagnostic?.("meeting.media_connected", {});
     this.socket = socket;
     this.lastSeen = Date.now();
     socket.on("pong", () => { this.lastSeen = Date.now(); });
     socket.on("message", raw => {
       try {
-        const message = JSON.parse(raw.toString()) as { type: string; audio?: string; name?: string; id?: string; ok?: boolean };
-        if (message.type === "ready") this.ready?.();
-        else if (message.type === "audio" && typeof message.audio === "string" && message.audio.length <= 8192 && /^[A-Za-z0-9+/]+={0,2}$/.test(message.audio)) this.events?.onAudio(message.audio);
+        const message = JSON.parse(raw.toString()) as { type: string; audio?: string; name?: string; id?: string; ok?: boolean; stage?: string; errorName?: string };
+        if (message.type === "ready") { this.events?.onDiagnostic?.("meeting.media_ready", { inputSampleRate: 16000, outputSampleRate: 24000 }); this.ready?.(); }
+        else if (message.type === "audio" && typeof message.audio === "string" && message.audio.length <= 8192 && /^[A-Za-z0-9+/]+={0,2}$/.test(message.audio)) { this.receivedPackets++; if (this.receivedPackets === 1) this.events?.onDiagnostic?.("meeting.first_audio_received", {}); this.events?.onAudio(message.audio); }
         else if (message.type === "mark" && typeof message.name === "string" && this.marks.delete(message.name)) this.events?.onMark(message.name);
         else if (message.type === "ack" && message.id) {
           const request = this.pending.get(message.id);
@@ -76,13 +81,17 @@ export class ManagedMeetingDriver implements MeetingDriver {
             clearTimeout(request.timer); this.pending.delete(message.id);
             if (message.ok) request.resolve(); else request.reject(new Error("Meeting media operation failed."));
           }
-        } else if (message.type === "error") this.fail("Meeting media transport failed.");
+        } else if (message.type === "error") {
+          this.events?.onDiagnostic?.("meeting.browser_error", { stage: String(message.stage ?? "unknown").slice(0, 80), errorName: String(message.errorName ?? "Error").slice(0, 80) });
+          this.fail("Meeting media transport failed. See browser error event.");
+        }
       } catch { this.fail("Invalid meeting media event."); }
     });
     socket.on("error", () => this.fail("Meeting media connection failed."));
-    socket.on("close", () => this.fail("Meeting media connection closed."));
+    socket.on("close", code => { this.events?.onDiagnostic?.("meeting.media_closed", { code, receivedPackets: this.receivedPackets, sentPackets: this.sentPackets }); this.fail("Meeting media connection closed."); });
     this.heartbeat = setInterval(() => {
       if (Date.now() - this.lastSeen > 45000) { socket.terminate(); return; }
+      this.events?.onDiagnostic?.("meeting.media_health", { receivedPackets: this.receivedPackets, sentPackets: this.sentPackets, bufferedBytes: socket.bufferedAmount, lastPongAgeMs: Date.now() - this.lastSeen });
       socket.ping();
     }, 15000);
     return true;
@@ -96,6 +105,7 @@ export class ManagedMeetingDriver implements MeetingDriver {
   }
   private fail(message: string): void {
     if (this.closed) return;
+    this.events?.onDiagnostic?.("meeting.transport_failed", { message });
     this.reject?.(new Error(message));
     this.events?.onError(new Error(message));
   }
@@ -107,7 +117,7 @@ export class ManagedMeetingDriver implements MeetingDriver {
     this.socket.send(JSON.stringify(message));
   }
   output = {
-    audio: (audio: string) => this.send({ type: "audio", audio }),
+    audio: (audio: string) => { this.sentPackets++; if (this.sentPackets === 1) this.events?.onDiagnostic?.("meeting.first_audio_sent", {}); this.send({ type: "audio", audio }); },
     mark: (name: string) => { this.marks.add(name); this.send({ type: "mark", name }); },
     clear: () => { this.marks.clear(); this.send({ type: "clear" }); },
   };
@@ -122,7 +132,9 @@ export class ManagedMeetingDriver implements MeetingDriver {
   }
   async attachAvatar(room: AvatarRoom, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
+    this.events?.onDiagnostic?.("meeting.avatar_connecting", {});
     await this.command("avatar", { room });
+    this.events?.onDiagnostic?.("meeting.avatar_ready", {});
     signal.throwIfAborted();
   }
   avatarSpeaking(speaking: boolean): void { this.send({ type: "speaking", speaking }); }
