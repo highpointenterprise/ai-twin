@@ -221,7 +221,7 @@ export class MeetingService {
         this.phase(id, "starting-avatar");
         const avatar = await this.deps.avatars(
           record.avatarId,
-          output.events,
+          { ...output.events, onDiagnostic: (event, detail) => trace.log(event, detail) },
           controller.signal,
         );
         if (controller.signal.aborted) {

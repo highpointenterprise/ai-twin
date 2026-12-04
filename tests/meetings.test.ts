@@ -428,7 +428,10 @@ class FakeAvatarSocket extends EventEmitter {
     this.emit("close");
   }
 }
-test("LiveAvatar uses documented LITE PCM24k messages, correlates events and stops the session", async () => {
+test("LiveAvatar source event IDs unmute meeting audio and acknowledge playback", async t => {
+  const f = fixture(t), gates: boolean[] = [], acks: string[] = [];
+  f.driver.avatarSpeaking = value => gates.push(value);
+  let output: MeetingOutput | undefined;
   const paths: string[] = [],
     socket = new FakeAvatarSocket(),
     started: string[] = [],
@@ -464,20 +467,21 @@ test("LiveAvatar uses documented LITE PCM24k messages, correlates events and sto
   const avatar = await createLiveAvatar(
     "avatar",
     {
-      onStarted: (id) => started.push(id),
-      onEnded: (id) => ended.push(id),
+      onStarted: (id) => { started.push(id); output?.events.onStarted(id); },
+      onEnded: (id) => { ended.push(id); output?.events.onEnded(id); },
       onError: () => {},
     },
     new AbortController().signal,
     request,
     () => {
-      queueMicrotask(() => socket.emit("open"));
+      queueMicrotask(() => { socket.emit("open"); socket.emit("message", Buffer.from(JSON.stringify({ type: "session.state_updated", state: "connected" }))); });
       return socket as unknown as WebSocket;
     },
   );
   const pcm = Buffer.alloc(72000, 7);
-  avatar.pushAudio(pcm.toString("base64"), "utterance");
-  avatar.finish("utterance");
+  output = new MeetingOutput(f.driver, name => acks.push(name), error => { throw error; }, avatar);
+  output.audio(pcm.toString("base64"));
+  output.mark("played");
   const chunks = socket.sent.filter((e) => e.type === "agent.speak");
   assert.equal(
     Buffer.concat(
@@ -487,16 +491,19 @@ test("LiveAvatar uses documented LITE PCM24k messages, correlates events and sto
   );
   assert.equal(Buffer.from(chunks[0].audio as string, "base64").length, 19200);
   assert.equal(socket.sent.at(-1)?.type, "agent.speak_end");
-  socket.emit(
-    "message",
-    Buffer.from('{"type":"agent.speak_started","event_id":"utterance"}'),
-  );
-  socket.emit(
-    "message",
-    Buffer.from('{"type":"agent.speak_ended","event_id":"utterance"}'),
-  );
-  assert.deepEqual(started, ["utterance"]);
-  assert.deepEqual(ended, ["utterance"]);
+  const utterance = chunks[0].event_id;
+  socket.emit("message", Buffer.from(JSON.stringify({ type: "agent.speak_started", event_id: utterance, source_event_id: "unrelated-utterance" })));
+  assert.deepEqual(gates, []);
+  socket.emit("message", Buffer.from(JSON.stringify({ type: "agent.speak_started", event_id: "server-start-event", source_event_id: utterance })));
+  assert.deepEqual(gates, [true]);
+  assert.deepEqual(acks, []);
+  socket.emit("message", Buffer.from(JSON.stringify({ type: "agent.speak_ended", event_id: "server-end-event", source_event_id: utterance })));
+  await tick();
+  assert.deepEqual(started, ["unrelated-utterance", utterance]);
+  assert.deepEqual(ended, [utterance]);
+  assert.deepEqual(gates, [true, false]);
+  assert.deepEqual(acks, ["played"]);
+  assert.deepEqual(f.outgoing, []);
   avatar.interrupt();
   assert.equal(socket.sent.at(-1)?.type, "agent.interrupt");
   await avatar.stop();
@@ -557,7 +564,7 @@ test("LiveAvatar reports a rejected stop even when HTTP succeeds, sharing concur
     new AbortController().signal,
     request,
     () => {
-      queueMicrotask(() => socket.emit("open"));
+      queueMicrotask(() => { socket.emit("open"); socket.emit("message", Buffer.from(JSON.stringify({ type: "session.state_updated", state: "connected" }))); });
       return socket as unknown as WebSocket;
     },
   );
@@ -622,4 +629,25 @@ test("meeting controls are admin-only and do not require telephony credentials",
     ).status,
     200,
   );
+});
+
+test("LiveAvatar waits for protocol readiness after WebSocket open and can cancel while waiting", async () => {
+  const socket = new FakeAvatarSocket(), controller = new AbortController();
+  let opened = false, resolved = false, stops = 0;
+  const request: typeof fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/stop")) stops++;
+    return Response.json({ code: 1000, data: path.endsWith("/token") ? { session_token: "private-token" } : path.endsWith("/start") ? { livekit_url: "wss://room.example", livekit_client_token: "private-client", ws_url: "wss://avatar.example" } : {} });
+  };
+  const joining = createLiveAvatar("avatar", { onStarted: () => {}, onEnded: () => {}, onError: () => {} }, controller.signal, request, () => {
+    queueMicrotask(() => { opened = true; socket.emit("open"); });
+    return socket as unknown as WebSocket;
+  });
+  void joining.then(() => { resolved = true; }, () => {});
+  await until(() => opened);
+  assert.equal(resolved, false);
+  assert.equal(socket.sent.length, 0);
+  controller.abort();
+  await assert.rejects(joining, /cancelled/);
+  assert.equal(stops, 1);
 });

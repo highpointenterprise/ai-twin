@@ -93,9 +93,15 @@ export async function createLiveAvatar(
         cleanup();
         reject(new Error("Could not connect to the LiveAvatar media socket."));
       };
-      const open = () => {
-        cleanup();
-        resolve();
+      const connected = (raw: WebSocket.RawData) => {
+        try {
+          const event = JSON.parse(raw.toString());
+          if (event.type === "session.state_updated" && event.state === "connected") {
+            cleanup();
+            events.onDiagnostic?.("meeting.avatar_session_connected", {});
+            resolve();
+          } else if (event.type === "error") fail();
+        } catch { fail(); }
       };
       const timeout = setTimeout(fail, 15000);
       const cleanup = () => {
@@ -103,12 +109,12 @@ export async function createLiveAvatar(
         signal.removeEventListener("abort", abort);
         ws.off("error", fail);
         ws.off("close", fail);
-        ws.off("open", open);
+        ws.off("message", connected);
       };
       signal.addEventListener("abort", abort, { once: true });
       ws.once("error", fail);
       ws.once("close", fail);
-      ws.once("open", open);
+      ws.on("message", connected);
       if (signal.aborted) abort();
     });
     ws.on("error", () => {
@@ -125,11 +131,22 @@ export async function createLiveAvatar(
         const event = JSON.parse(raw.toString()) as {
           type?: string;
           event_id?: string;
+          source_event_id?: string | null;
+          state?: string;
+          error?: { type?: string };
+          warning?: { type?: string };
         };
-        if (event.type === "agent.speak_started" && event.event_id)
-          events.onStarted(event.event_id);
-        else if (event.type === "agent.speak_ended" && event.event_id)
-          events.onEnded(event.event_id);
+        const utteranceId = event.source_event_id;
+        events.onDiagnostic?.("meeting.avatar_event", {
+          type: String(event.type ?? "unknown").slice(0, 100),
+          sourceEventId: typeof utteranceId === "string" ? utteranceId.slice(0, 100) : "",
+          state: String(event.state ?? "").slice(0, 80),
+          errorType: String(event.error?.type ?? event.warning?.type ?? "").slice(0, 100),
+        });
+        if (event.type === "agent.speak_started" && utteranceId)
+          events.onStarted(utteranceId);
+        else if (event.type === "agent.speak_ended" && utteranceId)
+          events.onEnded(utteranceId);
         else if (event.type === "error")
           events.onError(new Error("LiveAvatar could not render the speech."));
       } catch {
@@ -156,15 +173,16 @@ export async function createLiveAvatar(
           event_id: current,
           audio: chunk.toString("base64"),
         });
+        events.onDiagnostic?.("meeting.avatar_audio_sent", { utteranceId: current, bytes: chunk.length });
         first = false;
         size = 48000;
       }
     };
     keepAlive = setInterval(() => {
-      void api("/v1/sessions/keep-alive").catch(() => {
+      try { send({ type: "session.keep_alive" }); } catch {
         if (!stopped)
           events.onError(new Error("LiveAvatar keep-alive failed."));
-      });
+      }
     }, 60000);
     return {
       room: { url: data.livekit_url, token: data.livekit_client_token },
@@ -183,6 +201,7 @@ export async function createLiveAvatar(
         if (current !== eventId) throw new Error("Avatar utterance mismatch.");
         flush(true);
         send({ type: "agent.speak_end", event_id: eventId });
+        events.onDiagnostic?.("meeting.avatar_audio_committed", { utteranceId: eventId });
         current = "";
         first = true;
       },
