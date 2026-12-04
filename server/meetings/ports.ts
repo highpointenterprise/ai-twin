@@ -27,6 +27,7 @@ export interface MeetingDriver {
 }
 export type MeetingDriverFactory = () => MeetingDriver;
 export interface AvatarEvents {
+  onDiagnostic?: (event: string, detail: Record<string, string | number | boolean>) => void;
   onStarted: (eventId: string) => void;
   onEnded: (eventId: string) => void;
   onError: (error: Error) => void;

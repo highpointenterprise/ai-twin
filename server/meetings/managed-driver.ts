@@ -137,7 +137,10 @@ export class ManagedMeetingDriver implements MeetingDriver {
     this.events?.onDiagnostic?.("meeting.avatar_ready", {});
     signal.throwIfAborted();
   }
-  avatarSpeaking(speaking: boolean): void { this.send({ type: "speaking", speaking }); }
+  avatarSpeaking(speaking: boolean): void {
+    this.events?.onDiagnostic?.("meeting.avatar_audio_gate", { speaking });
+    this.send({ type: "speaking", speaking });
+  }
   drainAvatar(): Promise<void> { return this.command("drain"); }
   close(): Promise<void> {
     if (this.closing) return this.closing;
