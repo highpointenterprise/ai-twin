@@ -154,12 +154,13 @@ test(
       .getByLabel("Password", { exact: true })
       .fill("Phone test password!");
     await page.getByLabel("Confirm password").fill("Phone test password!");
+    await page.getByRole("checkbox", { name: /terms of service/i }).check();
     await page
       .getByRole("button", { name: "Create account", exact: true })
       .click();
     await finishSignup(page, base, fixture, "Phone test password!");
 
-    await page.getByRole("button", { name: "Calls", exact: true }).click();
+    await page.getByRole("link", { name: "Calls", exact: true }).click();
     const history = page.getByRole("table");
     await history.getByText("Busy", { exact: true }).waitFor();
     await history.getByText("Transfer failed", { exact: true }).waitFor();

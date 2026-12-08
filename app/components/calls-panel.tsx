@@ -178,7 +178,7 @@ export function CallsPanel({
             <label>
               From number
               <select value={from} onChange={(e) => setFrom(e.target.value)}>
-                <option value="">Assistant's assigned number</option>
+                <option value="">Assistant’s assigned number</option>
                 {numbers.map((n) => (
                   <option key={n.sid} value={n.phoneNumber}>
                     {n.phoneNumber}

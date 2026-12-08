@@ -124,13 +124,14 @@ test(
       .getByLabel("Password", { exact: true })
       .fill("Phone test password!");
     await page.getByLabel("Confirm password").fill("Phone test password!");
+    await page.getByRole("checkbox", { name: /terms of service/i }).check();
     await page
       .getByRole("button", { name: "Create account", exact: true })
       .click();
     await finishSignup(page, base, fixture, "Phone test password!");
 
     await page
-      .getByRole("button", { name: "Usage & costs", exact: true })
+      .getByRole("link", { name: "Usage & costs", exact: true })
       .click();
     await page.getByRole("heading", { name: "Pricing & allocation" }).waitFor();
     await page.getByRole("button", { name: "Load usage report" }).click();
@@ -151,7 +152,7 @@ test(
       .waitFor();
     await page.reload();
     await page
-      .getByRole("button", { name: "Usage & costs", exact: true })
+      .getByRole("link", { name: "Usage & costs", exact: true })
       .click();
     await page.getByRole("heading", { name: "Pricing & allocation" }).waitFor();
     assert.equal(

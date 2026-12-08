@@ -437,7 +437,7 @@ export function AssistantSettings({
               <>
                 <p className="hint">
                   Recognizes common English screening prompts and waits for a
-                  person. Connecting through every device's screener is not
+                  person. Connecting through every device’s screener is not
                   guaranteed. Choose “Assistant waits for user” for screened
                   calls.
                 </p>

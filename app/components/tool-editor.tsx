@@ -305,7 +305,7 @@ export function ToolEditor({
                     })
                   }
                 />
-                End the caller's call after the fallback message
+                End the caller’s call after the fallback message
               </label>
               <label>
                 Hold audio URL (optional)
@@ -447,7 +447,7 @@ export function ToolEditor({
           <fieldset>
             <legend>Phone-menu navigation</legend>
             <p className="hint">
-              Overrides the assistant's legacy menu settings. Leave blank to
+              Overrides the assistant’s legacy menu settings. Leave blank to
               keep existing settings. Digits are selected using the tool
               description and assistant instructions. Transfer announcements or recognized
               ringback use a separate wait (120 seconds by default). An active

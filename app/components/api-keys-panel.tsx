@@ -119,11 +119,16 @@ export function ApiKeysPanel({
   const [secret, setSecret] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const [assistantId, setAssistantId] = useState(agents[0]?.id ?? ""),
-    [phoneNumberId, setPhoneNumberId] = useState(
-      numbers.find((n) => n.id)?.id ?? "",
-    ),
-    [customer, setCustomer] = useState("+14155550123");
+  const [selectedAssistantId, setAssistantId] = useState<string>();
+  const [selectedPhoneNumberId, setPhoneNumberId] = useState<string>();
+  const [customer, setCustomer] = useState("+14155550123");
+  const voiceNumbers = numbers.filter((number) => number.id && number.capabilities?.voice !== false);
+  const assistantId = selectedAssistantId === ""
+    ? ""
+    : agents.find((agent) => agent.id === selectedAssistantId)?.id ?? agents[0]?.id ?? "";
+  const phoneNumberId = selectedPhoneNumberId === ""
+    ? ""
+    : voiceNumbers.find((number) => number.id === selectedPhoneNumberId)?.id ?? voiceNumbers[0]?.id ?? "";
   async function load(after?: string) {
     const result = await api<KeyList>(
       `/api-keys${after ? `?after=${encodeURIComponent(after)}` : ""}`,
@@ -161,7 +166,7 @@ export function ApiKeysPanel({
         <CopyValue label="API base URL" value={data.apiBaseUrl} />
       ) : (
         <p className="hint">
-          The backend's PUBLIC_BASE_URL must be configured to show your public
+          The backend’s PUBLIC_BASE_URL must be configured to show your public
           API URL.
         </p>
       )}
@@ -260,9 +265,7 @@ export function ApiKeysPanel({
             onChange={(e) => setPhoneNumberId(e.target.value)}
           >
             <option value="">Choose phone number</option>
-            {numbers
-              .filter((n) => n.id && n.capabilities?.voice !== false)
-              .map((n) => (
+            {voiceNumbers.map((n) => (
                 <option key={n.id} value={n.id}>
                   {n.phoneNumber} · {n.label}
                 </option>

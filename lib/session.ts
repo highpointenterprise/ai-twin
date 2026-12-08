@@ -1,10 +1,11 @@
 import "server-only";
 import { cache } from "react";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { getToken } from "next-auth/jwt";
 import { redirect } from "next/navigation";
 import type { AuthUser } from "./auth";
 import { backendFetch } from "./backend";
+import { safeNext } from "./navigation";
 
 export async function backendSessionToken(): Promise<string | null> {
   const incoming = await cookies();
@@ -32,6 +33,9 @@ export const currentUser = cache(async (): Promise<AuthUser | null> => {
 
 export async function requireUser(): Promise<AuthUser> {
   const user = await currentUser();
-  if (!user) redirect("/login");
+  if (!user) {
+    const next = safeNext((await headers()).get("x-app-path"));
+    redirect(`/login?${new URLSearchParams({ next })}`);
+  }
   return user;
 }

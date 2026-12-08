@@ -1,22 +1,12 @@
 import "server-only";
 import { headers } from "next/headers";
+import { backendUrl } from "./backend-origin";
+export { backendUrl } from "./backend-origin";
 
 export class BackendError extends Error {
   constructor(readonly status: number, message: string, readonly retryAfter?: string, readonly code?: string) {
     super(message);
   }
-}
-
-export function backendUrl(path: string): string {
-  const origin = process.env.BACKEND_API_URL;
-  if (!origin) throw new Error("BACKEND_API_URL is required.");
-  const url = new URL(origin);
-  if (url.username || url.password || url.search || url.hash || url.pathname !== "/" ||
-      !["http:", "https:"].includes(url.protocol) ||
-      (process.env.NODE_ENV === "production" && url.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(url.hostname))) {
-    throw new Error("BACKEND_API_URL must be an HTTPS origin in production.");
-  }
-  return `${url.origin}${path}`;
 }
 
 export async function backendFetch(path: string, init: RequestInit = {}): Promise<Response> {

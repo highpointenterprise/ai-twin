@@ -1,0 +1,94 @@
+:root {
+  color-scheme: light;
+  --background: #f4f5f8;
+  --foreground: #171a22;
+  --surface: #fff;
+  --glass: rgb(255 255 255 / 79%);
+  --muted-text: #525b6a;
+  --border: #dbe0e9;
+  --control-border: #8a94a5;
+  --wash: #edf0f6;
+  --accent: #2156bb;
+  --accent-fill: #2156bb;
+  --on-accent: #fff;
+  --accent-wash: #e7efff;
+  --danger: #a12231;
+  --danger-wash: #fff0f1;
+  --success: #18633e;
+  --success-wash: #eaf8ef;
+  --scrim: rgb(10 15 25 / 50%);
+  --shadow: 0 12px 44px rgb(22 35 60 / 9%);
+  --font-system: -apple-system, BlinkMacSystemFont, Inter, "Segoe UI", sans-serif;
+  --size-small: .875rem;
+  --size-body: 1rem;
+  --size-title: clamp(1.75rem, 1.5rem + 1vw, 2.4rem);
+  --size-metric: clamp(1.5rem, 1.25rem + 1vw, 2rem);
+  --space-half: .125rem;
+  --space-1: .25rem;
+  --space-2: .5rem;
+  --space-3: .75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --radius-control: .75rem;
+  --radius-panel: 1.125rem;
+  --radius-pill: 999px;
+  --tap: 2.75rem;
+  --ring: 2px;
+  --blur: 16px;
+  --motion: 180ms ease;
+  --skeleton-size: 1rem;
+  --auth-width: 30rem;
+  --dialog-width: 34rem;
+  --sidebar-width: 15rem;
+  --sidebar-compact: 4.5rem;
+  --content-width: 94rem;
+  --table-height: 22rem;
+  --chart-height: 8rem;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #101218;
+  --foreground: #f0f2f7;
+  --surface: #1b1e27;
+  --glass: rgb(27 30 39 / 82%);
+  --muted-text: #b6bfce;
+  --border: #383f4d;
+  --control-border: #858fa3;
+  --wash: #242a37;
+  --accent: #a8c7ff;
+  --accent-wash: #25385c;
+  --danger: #ffb7bf;
+  --danger-wash: #41252c;
+  --success: #99e3b3;
+  --success-wash: #1c382c;
+  --shadow: 0 12px 44px rgb(0 0 0 / 26%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --background: #101218;
+    --foreground: #f0f2f7;
+    --surface: #1b1e27;
+    --glass: rgb(27 30 39 / 82%);
+    --muted-text: #b6bfce;
+    --border: #383f4d;
+    --control-border: #858fa3;
+    --wash: #242a37;
+    --accent: #a8c7ff;
+    --accent-wash: #25385c;
+    --danger: #ffb7bf;
+    --danger-wash: #41252c;
+    --success: #99e3b3;
+    --success-wash: #1c382c;
+    --shadow: 0 12px 44px rgb(0 0 0 / 26%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion: 0ms; }
+}

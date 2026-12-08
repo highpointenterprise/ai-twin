@@ -95,6 +95,7 @@ test(
       .getByLabel("Password", { exact: true })
       .fill("Assistant test password!");
     await page.getByLabel("Confirm password").fill("Assistant test password!");
+    await page.getByRole("checkbox", { name: /terms of service/i }).check();
     await page
       .getByRole("button", { name: "Create account", exact: true })
       .click();
@@ -112,7 +113,7 @@ test(
     );
     assert.equal(toolResponse.status(), 201, await toolResponse.text());
     const tool = await toolResponse.json();
-    await page.reload();
+    await page.goto(`${base}/dashboard?view=assistants`);
     await page
       .getByRole("button", { name: "+ Create assistant", exact: true })
       .click();
@@ -357,8 +358,8 @@ test(
           .fill("Unsaved name");
         page.once("dialog", (dialog) => dialog.dismiss());
         await page
-          .getByRole("navigation", { name: "Dashboard", exact: true })
-          .getByRole("button", { name: "Meetings", exact: true })
+          .getByRole("navigation", { name: "Workspace", exact: true })
+          .getByRole("link", { name: "Meetings", exact: true })
           .click();
         assert.equal(
           await page.getByLabel("Assistant name", { exact: true }).inputValue(),
@@ -473,9 +474,10 @@ test(
             path: "work/assistants-mobile.png",
             fullPage: true,
           });
+        await page.getByRole("button", { name: "Open navigation" }).click();
         await page
-          .getByRole("navigation", { name: "Dashboard", exact: true })
-          .getByRole("button", { name: "Tools", exact: true })
+          .getByRole("dialog", { name: "Workspace navigation" })
+          .getByRole("link", { name: "Tools", exact: true })
           .click();
         await page
           .getByRole("heading", { name: "dial_menu", exact: true })
@@ -489,7 +491,7 @@ test(
         await page.route("**/api/backend/agents?*", (route) =>
           route.fulfill({ json: [] }),
         );
-        await page.reload();
+        await page.goto(`${base}/dashboard?view=assistants`);
         await page
           .getByRole("heading", { name: "Create your first assistant" })
           .waitFor();

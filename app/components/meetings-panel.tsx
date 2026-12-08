@@ -190,7 +190,7 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
                 {avatarError && <p role="alert" className="error">{avatarError}</p>}
                 {!loadingAvatars && !avatars.length && !avatarError && <p className="hint">No active avatars are available.</p>}
                 <Button type="button" variant="outline" disabled={loadingAvatars} onClick={() => setCatalogVersion(value => value + 1)}>Refresh avatars</Button>
-                <p className="hint">Uses the selected avatar's appearance with your assistant's voice. Avatar usage is billed separately.</p>
+                <p className="hint">Uses the selected avatar’s appearance with your assistant’s voice. Avatar usage is billed separately.</p>
               </div>
             )}
             <label>
@@ -203,7 +203,7 @@ export function MeetingsPanel({ agents }: { agents: AgentConfig[] }) {
             </label>
             <p className="hint">Google Meet, Zoom, and Microsoft Teams invitation links are supported by managed transport.</p>
             <p className="hint">
-              Uses your assistant's prompt, voice and custom functions. The host
+              Uses your assistant’s prompt, voice and custom functions. The host
               may need to admit the agent. No Google login or saved browser profile is used. Guest access and audio permissions must be allowed by the host.
             </p>
             {!!missing.length && (

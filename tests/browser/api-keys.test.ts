@@ -114,11 +114,13 @@ test(
       .getByLabel("Password", { exact: true })
       .fill("Phone test password!");
     await page.getByLabel("Confirm password").fill("Phone test password!");
+    await page.getByRole("checkbox", { name: /terms of service/i }).check();
     await page
       .getByRole("button", { name: "Create account", exact: true })
       .click();
     await finishSignup(page, base, fixture, "Phone test password!");
 
+    await page.getByRole("link", { name: "Assistants", exact: true }).click();
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await page
       .getByRole("button", { name: "Copy Assistant ID", exact: true })
@@ -128,14 +130,14 @@ test(
       phone.assistant.id,
     );
     await page
-      .getByRole("button", { name: "Phone numbers", exact: true })
+      .getByRole("link", { name: "Phone numbers", exact: true })
       .click();
     await page
       .getByRole("button", { name: "Copy Phone Number ID", exact: true })
       .click();
     const phoneId = await page.evaluate(() => navigator.clipboard.readText());
     assert.match(phoneId, /^[a-f0-9-]{36}$/);
-    await page.getByRole("button", { name: "API keys", exact: true }).click();
+    await page.getByRole("link", { name: "API keys", exact: true }).click();
     await page.getByText("No API keys yet.", { exact: true }).waitFor();
     await page
       .getByRole("button", { name: "Copy Workspace / User ID", exact: true })
@@ -150,6 +152,8 @@ test(
     await page.getByRole("button", { name: "Copy New API key" }).click();
     const issued = await page.evaluate(() => navigator.clipboard.readText());
     assert.match(issued, /^twk_/);
+    await page.getByRole("button", { name: "Copy Selected Assistant ID" }).waitFor();
+    await page.getByRole("button", { name: "Copy Selected Phone Number ID" }).waitFor();
     await page.getByRole("button", { name: "Copy Create Call cURL" }).click();
     const curl = await page.evaluate(() => navigator.clipboard.readText());
     assert.ok(curl.includes("https://calls.example/call"));
@@ -162,7 +166,7 @@ test(
     await page.getByRole("button", { name: "Save name", exact: true }).click();
     await page.getByRole("article", { name: "API key Renamed" }).waitFor();
     await page.reload();
-    await page.getByRole("button", { name: "API keys", exact: true }).click();
+    await page.getByRole("link", { name: "API keys", exact: true }).click();
     await page.getByRole("article", { name: "API key Renamed" }).waitFor();
     assert.equal(await page.getByText(issued, { exact: true }).count(), 0);
     await page.getByRole("button", { name: "Revoke key", exact: true }).click();

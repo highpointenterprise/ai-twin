@@ -109,12 +109,13 @@ test(
       .getByLabel("Password", { exact: true })
       .fill("Phone test password!");
     await page.getByLabel("Confirm password").fill("Phone test password!");
+    await page.getByRole("checkbox", { name: /terms of service/i }).check();
     await page
       .getByRole("button", { name: "Create account", exact: true })
       .click();
     await finishSignup(page, base, fixture, "Phone test password!");
     await page
-      .getByRole("button", { name: "Phone numbers", exact: true })
+      .getByRole("link", { name: "Phone numbers", exact: true })
       .click();
     await page
       .getByLabel("Twilio Account SID")
@@ -182,7 +183,7 @@ test(
     await purchased.getByText("Inbound route ready", { exact: true }).waitFor();
     await page.reload();
     await page
-      .getByRole("button", { name: "Phone numbers", exact: true })
+      .getByRole("link", { name: "Phone numbers", exact: true })
       .click();
     await purchased.getByText("Inbound route ready", { exact: true }).waitFor();
     assert.equal(

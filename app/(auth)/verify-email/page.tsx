@@ -1,2 +1,2 @@
-import { AccountActionForm } from "@/app/components/account-action-form";
+import { AccountActionForm } from "@/features/auth/account-action-form";
 export default function Page() { return <AccountActionForm action="verify-email" />; }

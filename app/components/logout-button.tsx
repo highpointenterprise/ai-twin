@@ -14,7 +14,7 @@ export function LogoutButton() {
         setError(false);
         try { await signOut({ callbackUrl: "/login" }); }
         catch { setError(true); setPending(false); }
-      }}>{pending ? "Logging out…" : "Log out"}</button>
+      }}>{pending ? "Signing out…" : "Sign out"}</button>
     </div>
   );
 }

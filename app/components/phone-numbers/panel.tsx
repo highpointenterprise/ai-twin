@@ -187,7 +187,7 @@ export function PhoneNumbersPanel({
           </button>
         </div>
         <p className="hint">
-          Assigning an assistant configures Twilio's voice webhook for this
+          Assigning an assistant configures Twilio’s voice webhook for this
           workspace and replaces any existing voice application or SIP trunk
           routing. Refresh the route after your public backend URL changes.
         </p>

@@ -1,48 +1,35 @@
 "use client";
+import dynamic from "next/dynamic";
+import { LoadingBlock } from "@/components/ui/page-layout";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type ToolConfig, type ToolInput } from "@/lib/config";
 import type { AgentConfig, PhoneNumberView } from "@/lib/types";
-import { AssistantsWorkspace } from "@/app/components/assistants/workspace";
-import { LogoutButton } from "@/app/components/logout-button";
-import { ToolEditor } from "@/app/components/tool-editor";
-import { AccountSettings } from "@/app/components/account-settings";
-import { ApiKeysPanel } from "@/app/components/api-keys-panel";
-import { CopyValue } from "@/app/components/copy-value";
-import { BillingPanel } from "@/app/components/billing-panel";
-import { CallsPanel } from "@/app/components/calls-panel";
 import { api, apiList } from "@/app/components/api";
-import { MeetingsPanel } from "@/app/components/meetings-panel";
-import { DiagnosticsPanel } from "@/app/components/diagnostics-panel";
 import { Button } from "@/components/ui/button";
-import { PhoneNumbersPanel } from "@/app/components/phone-numbers/panel";
 import type {
   TwilioConnectionResult,
   TwilioConnectionStatus,
 } from "@/lib/twilio";
-const sections = [
-  "Meetings",
-  "Assistants",
-  "Tools",
-  "Phone numbers",
-  "Calls",
-  "Usage & costs",
-  "API keys",
-  "Diagnostics",
-  "Account settings",
-] as const;
-export default function Page({
-  user,
-}: {
-  user: { id: string; name: string; email: string };
-}) {
-  const [accountUser, setAccountUser] = useState(user);
-  const leaveGuard = useRef<() => boolean>(() => true);
+import { useDashboardShell } from "@/features/dashboard/shell";
+import { Overview } from "@/features/dashboard/overview";
+
+function PanelLoading() { return <LoadingBlock label="Loading workspace panel…" />; }
+const AssistantsWorkspace = dynamic(() => import("@/app/components/assistants/workspace").then((module) => module.AssistantsWorkspace), { loading: PanelLoading });
+const ToolEditor = dynamic(() => import("@/app/components/tool-editor").then((module) => module.ToolEditor), { loading: PanelLoading });
+const ApiKeysPanel = dynamic(() => import("@/app/components/api-keys-panel").then((module) => module.ApiKeysPanel), { loading: PanelLoading });
+const BillingPanel = dynamic(() => import("@/app/components/billing-panel").then((module) => module.BillingPanel), { loading: PanelLoading });
+const CallsPanel = dynamic(() => import("@/app/components/calls-panel").then((module) => module.CallsPanel), { loading: PanelLoading });
+const MeetingsPanel = dynamic(() => import("@/app/components/meetings-panel").then((module) => module.MeetingsPanel), { loading: PanelLoading });
+const DiagnosticsPanel = dynamic(() => import("@/app/components/diagnostics-panel").then((module) => module.DiagnosticsPanel), { loading: PanelLoading });
+const PhoneNumbersPanel = dynamic(() => import("@/app/components/phone-numbers/panel").then((module) => module.PhoneNumbersPanel), { loading: PanelLoading });
+const Settings = dynamic(() => import("@/features/dashboard/settings").then((module) => module.Settings), { loading: PanelLoading });
+
+export default function Dashboard({ user }: { user: { id: string } }) {
+  const { section, navigate, guard: leaveGuard, updateAccount } = useDashboardShell();
   const [loadVersion, setLoadVersion] = useState(0);
-  const [section, setSection] =
-      useState<(typeof sections)[number]>("Assistants"),
-    [agents, setAgents] = useState<AgentConfig[]>([]),
-    [tools, setTools] = useState<ToolConfig[]>([]),
-    [numbers, setNumbers] = useState<PhoneNumberView[]>([]);
+  const [agents, setAgents] = useState<AgentConfig[]>([]);
+  const [tools, setTools] = useState<ToolConfig[]>([]);
+  const [numbers, setNumbers] = useState<PhoneNumberView[]>([]);
   const [toolEdit, setToolEdit] = useState<ToolConfig | "new" | null>(null);
   const [notice, setNotice] = useState(""),
     [error, setError] = useState(""),
@@ -52,6 +39,11 @@ export default function Page({
   const [loadingNumbers, setLoadingNumbers] = useState(false);
   const [preferredFrom, setPreferredFrom] = useState("");
   const numbersRequest = useRef(0);
+  const needsWorkspace = section !== "Overview" && section !== "Account settings";
+  useEffect(() => {
+    setError("");
+    setNotice("");
+  }, [section]);
   const onError = useCallback((s: string) => setError(s), []);
   const loadNumbers = useCallback(async () => {
     const request = ++numbersRequest.current;
@@ -80,6 +72,7 @@ export default function Page({
     );
   };
   useEffect(() => {
+    if (!needsWorkspace || loaded) return;
     let cancelled = false;
     void Promise.all([
       apiList<AgentConfig>("/agents"),
@@ -101,7 +94,7 @@ export default function Page({
     return () => {
       cancelled = true;
     };
-  }, [loadNumbers, loadVersion]);
+  }, [loadNumbers, loadVersion, needsWorkspace, loaded]);
   const saveTool = async (value: ToolInput) => {
     const id = toolEdit && toolEdit !== "new" ? toolEdit.id : undefined;
     const saved = await api<ToolConfig>(
@@ -115,46 +108,10 @@ export default function Page({
     setToolEdit(null);
     setNotice("Tool saved. Attach it to an assistant to use it on calls.");
   };
+  if (section === "Overview") return <Overview navigate={navigate} />;
+  if (section === "Account settings") return <Settings onUser={updateAccount} />;
   return (
-    <div className="dashboard-shell">
-      <aside className="workspace-nav">
-        <div className="workspace-brand">
-          <span aria-hidden="true">✦</span> AI Twin
-        </div>
-        <div className="workspace-account">
-          <strong>{accountUser.name}</strong>
-          <span>{accountUser.email}</span>
-          <CopyValue label="Workspace / User ID" value={user.id} />
-        </div>
-        <p className="nav-caption">WORKSPACE</p>
-        <nav aria-label="Dashboard">
-          {sections.map((s) => (
-            <button
-              type="button"
-              key={s}
-              aria-current={section === s ? "page" : undefined}
-              onClick={() => {
-                if (s === section || !leaveGuard.current()) return;
-                setSection(s);
-                setError("");
-                setNotice("");
-              }}
-            >
-              {s}
-            </button>
-          ))}
-        </nav>
-        <div className="workspace-signout">
-          <LogoutButton />
-        </div>
-      </aside>
-      <main
-        className={
-          section === "Assistants"
-            ? "workspace-main"
-            : "workspace-main legacy-content"
-        }
-      >
+    <div className={section === "Assistants" ? "workspace-main" : "workspace-main legacy-content"}>
         {section === "Assistants" ? (
           <AssistantsWorkspace
             agents={agents}
@@ -179,7 +136,7 @@ export default function Page({
           <>
             <div className="section-head">
               <h2>{section}</h2>
-              {section === "Tools" && (
+              {section === "Tools" && loaded && (
                 <Button onClick={() => setToolEdit("new")}>
                   + Create tool
                 </Button>
@@ -196,7 +153,7 @@ export default function Page({
               </div>
             )}
             {section !== "Meetings" &&
-              section !== "Diagnostics" && section !== "Account settings" &&
+              section !== "Diagnostics" &&
               missing.length > 0 && (
                 <details className="setup">
                   <summary>
@@ -221,15 +178,13 @@ export default function Page({
                   </p>
                 </details>
               )}
-            {!loaded && !error && section !== "Account settings" && (
-              <div className="empty">Loading your workspace…</div>
-            )}
+            {!loaded && !error && <LoadingBlock label="Loading your workspace…" />}
+            {!loaded && error && <button className="quiet" onClick={() => { setError(""); setLoadVersion((version) => version + 1); }}>Retry</button>}
             {section === "Meetings" && loaded && (
               <MeetingsPanel agents={agents} />
             )}
-            {section === "Account settings" && <AccountSettings onUser={setAccountUser} />}
             {section === "Diagnostics" && <DiagnosticsPanel />}
-            {section === "Tools" &&
+            {section === "Tools" && loaded &&
               (toolEdit ? (
                 <section className="editor">
                   <ToolEditor
@@ -305,7 +260,7 @@ export default function Page({
                 onNumbers={setNumbers}
                 onCall={(number) => {
                   setPreferredFrom(number);
-                  setSection("Calls");
+                  navigate("Calls");
                   setError("");
                   setNotice("");
                 }}
@@ -323,7 +278,6 @@ export default function Page({
             )}
           </>
         )}
-      </main>
     </div>
   );
 }

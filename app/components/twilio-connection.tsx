@@ -46,7 +46,7 @@ export function TwilioConnection({
         </span>
       </div>
       <p className="hint">
-        Enter the Account SID and Auth Token from your Twilio Console. We'll
+        Enter the Account SID and Auth Token from your Twilio Console. We’ll
         verify your account and load its phone numbers.
       </p>
       {connection?.configured && (
