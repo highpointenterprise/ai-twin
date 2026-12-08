@@ -164,6 +164,7 @@ const toolBase = {
     ),
   description: z.string().trim().min(1).max(2000),
 };
+export const defaultTransferFailureMessage = "I couldn’t connect the transfer.";
 export const warmTransferSchema = z.object({
   operatorPrompt: z
     .string()
@@ -190,6 +191,7 @@ export const warmTransferSchema = z.object({
     .default(
       "I couldn't connect you with the team. I'm still here and can continue helping you.",
     ),
+  technicalFailureMessage: z.string().trim().min(1).max(1000).optional(),
   endCallOnFailure: z.boolean().default(false),
   holdAudioUrl: z
     .string()

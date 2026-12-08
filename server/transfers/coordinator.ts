@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { defaultTransferFailureMessage } from "../../lib/config";
 import { env } from "../../lib/env";
 import type { CallStatus } from "../../lib/types";
 import type { ChatMessage, ConversationSnapshot } from "../core/ports";
@@ -17,6 +18,11 @@ import type {
 import { transferUrl } from "./twiml";
 
 const TERMINAL = new Set<TransferPhase>(["returned", "cancelled", "completed"]);
+const CONNECTION_FAILURES = new Set([
+  "start-failed", "operator-failed", "consultation-provider-error", "speech-provider-error",
+  "transcriber-error", "consultation-disconnected", "bridge-failed", "bridge-timeout",
+  "conference-ended-before-bridge", "resume-timeout", "server-restarted",
+]);
 const TERMINAL_CALL = new Set([
   "completed",
   "canceled",
@@ -458,12 +464,19 @@ export class WarmTransferCoordinator {
       }
       if (!r.resumeContextId || !(await this.deps.contexts.getAsync(r.resumeContextId))) {
         r.resumeContextId = randomUUID();
+        const reason = r.reason;
+        const endedReason = reason === "operator-busy" ? "transfer-busy"
+          : reason === "operator-no-answer" || reason === "ring-timeout" ? "transfer-no-answer"
+          : reason === "declined" || reason === "operator-canceled" ? "transfer-canceled" : "transfer-failed";
+        const fallbackMessage = CONNECTION_FAILURES.has(reason ?? "")
+          ? r.plan.technicalFailureMessage ?? defaultTransferFailureMessage
+          : r.plan.fallbackMessage;
         await this.deps.contexts.setAsync(r.resumeContextId, {
           ...r.snapshot,
           agent: {
             ...r.snapshot.agent,
             firstMessageMode: "assistant-speaks-first",
-            firstMessage: r.plan.fallbackMessage,
+            firstMessage: fallbackMessage,
           },
           history: settledHistory(
             r.snapshot.history,
@@ -473,6 +486,7 @@ export class WarmTransferCoordinator {
           sid: r.callerSid,
           resumeTransferId: r.id,
           endAfterFirstMessage: r.plan.endCallOnFailure,
+          fallbackEndedReason: endedReason,
         });
       }
       this.save(r);

@@ -49,13 +49,16 @@ const holdCue =
 const transferCue = /\b(?:(?:your|the) call (?:is (?:now )?being|will (?:now )?be|has been) (?:transferred|forwarded|connected)|(?:i(?:'m| am)|we(?:'re| are)) (?:now )?(?:transferring|connecting) you|(?:transferring|connecting) (?:your|the) call)\b/i;
 const humanCue =
   /^(?:(?:well|yes|okay)[,.! ]+)?(?:hello|hi|hey|yes\??$|how (?:can|may) I help|who(?:'s| is) (?:this|calling)|what.{0,15}calling|(?:this is |it's |it is )?[\p{L} '-]{1,35} speaking\b|I (?:need|want|can|am|was|would|don't|do not)|can (?:you|I)|sorry|thanks|thank you for (?:waiting|holding))/iu;
-const recordingInvitation = /\b(?:leave|record) (?:me |us |your |a |an |the )?(?:short |brief |voice |additional )?message\b/i;
+const recordingInvitation = /\b(?:leave|record) (?:(?:me|us) )?(?:(?:your|a|an|the) )?(?:short |brief |voice |additional )?message\b/i;
 const optionalMailboxMenu = /\b(?:more options|call\s?back number|(?:review|re-?record|delete|send|save) (?:your |the |this )?message|(?:finished|done) recording)\b/i;
 const mailboxUnavailable = /\b(?:voice\s?mail(?:box)?|mailbox)(?:\s+that)?\s+(?:(?:is|is currently|is temporarily|is now)\s+(?:full|(?:not |un)available)|(?:isn't|is not|hasn't been|has not (?:yet )?been)\s+set up|cannot accept|can't accept)\b/i;
 const missingRecording = /\b(?:we (?:didn't|did not) (?:get|receive) your message|(?:voice messaging (?:system|service)|we) (?:has|have) not (?:received|detected) a message)\b/i;
 const postRecordingMenu = /\b(?:to (?:replay|review|re-?record|delete|send) (?:this |your |the )?message|to send,? (?:simply )?hang up)\b/i;
+const mailboxOption = /\b(?:options?|menu|message|voice\s?mail|mailbox|record(?:ing)?|call\s?back number|fax)\b/i;
 const contactDetails = /\b(?:please |kindly )?leave (?:(?:me|us) )?your name\b.{0,50}\b(?:number|phone|contact details)\b/i;
 const returnCall = /\b(?:call you back|(?:return|get back to) (?:your|the) call|get back to you)\b/i;
+const unavailableToAnswer = /\b(?:(?:missed|couldn't (?:take|answer)|cannot (?:take|answer)|can't (?:take|answer)) (?:your|the) call|(?:unavailable|away from (?:my|the) phone))\b/i;
+const callbackPromise = /\b(?:I|we)(?:'ll| will)\b.{0,32}\b(?:call (?:you )?back|call\s?back|return (?:your|the) call|get back to you)\b/i;
 const digitWords = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 export const UNLISTED_MENU_KEY = "The requested key was not offered in this menu.";
 function keypadValue(word: string): string {
@@ -80,6 +83,18 @@ function offeredRecordDigit(text: string): string | undefined {
   return digit && keypadValue(digit);
 }
 
+function hasRoutingOption(transcript: string): boolean {
+  const text = transcript.slice(-4000);
+  for (const key of text.matchAll(menuCue)) {
+    const before = text.slice(Math.max(0, key.index - 120), key.index);
+    const after = text.slice(key.index + key[0].length, key.index + key[0].length + 120);
+    const leading = /(?:^|[.!?,;]|\b(?:or|and))\s*(?:for|to (?:reach|speak to|speak with))\s+([^.!?,;]{1,90}?)\s*,?\s*$/i.exec(before)?.[1];
+    const trailing = /^\s*(?:for|to (?:reach|speak to|speak with))\s+([^.!?,;]{1,90}?)(?=[.!?,;]|\s+(?:or|and)\s+(?:press|dial|select|for|to)\b|$)/i.exec(after)?.[1];
+    if ([leading, trailing].some(label => label && !mailboxOption.test(label))) return true;
+  }
+  return false;
+}
+
 function directRecordingGreeting(value: string): boolean {
   if (/^(?:can|could|would|did) you\b|\b(?:said|says|heard|mentioned|discuss|talk about).{0,80}(?:voicemail|leave|record|message|tone|beep)/i.test(value)) return false;
   const instruction = value.split(/\b(?:when|once) you(?:'ve| have| are)? (?:finished|done)|\byou (?:may|can) hang up/i)[0];
@@ -100,6 +115,9 @@ export function classifyAnswer(text: string, screening = false): Decision {
     return { kind: "unknown", confidence: 0.9, evidence: "screening-acknowledgement" };
   if (!quotedAnnouncement && /\b(?:your|the) call (?:has been|is being|will be) (?:forwarded|sent|transferred) to (?:a |the )?voice[\s.\-–—]*$/i.test(value))
     return { kind: "voicemail", confidence: 0.78, evidence: "truncated-voicemail-forwarding" };
+  if (!quotedAnnouncement && !menus && !/^(?:can|could|would|did) you\b/i.test(value) &&
+      contactDetails.test(value) && returnCall.test(value))
+    return { kind: "voicemail", confidence: 0.98, evidence: "contact-details-and-callback" };
   if (
     screenCue.test(value) ||
     (screening && /who(?:'s| is) calling/i.test(value))
@@ -112,20 +130,17 @@ export function classifyAnswer(text: string, screening = false): Decision {
   if (directRecordingGreeting(value))
     return { kind: "voicemail", confidence: 0.98, evidence: "recording-invitation-before-optional-menu" };
   if (!quotedAnnouncement && !menus && !/^(?:can|could|would|did) you\b/i.test(value) && contactDetails.test(value))
-    return { kind: "voicemail", confidence: returnCall.test(value) ? 0.98 : 0.78, evidence: "contact-details-invitation" };
+    return { kind: "voicemail", confidence: 0.78, evidence: "contact-details-invitation" };
   if (menus && !/^(?:can|could|would) you\b/i.test(value))
     return {
       kind: "ivr",
       confidence: menus > 1 ? 0.98 : 0.91,
       evidence: "keypad-menu",
     };
-  const message =
-    /\b(?:please |you (?:can|may) )?(?:leave|record) (?:me |us |your |a |an |the )?(?:short |brief |voice |additional )?message\b/i.test(
-      value,
-    );
+  const message = recordingInvitation.test(value);
   const tone = /\b(?:after|at) (?:the )?(?:tone|beep)\b/i.test(value);
   const mailbox =
-    /\b(?:you(?:'ve| have) reached.{0,70}(?:voicemail|mailbox)|(?:mailbox|voicemail).{0,25}(?:full|not (?:set up|available))|(?:your|the) call has been (?:forwarded|sent).{0,45}(?:voice\s?mail|voice message|messaging system))\b/i.test(
+    /\b(?:you(?:'ve| have) reached.{0,70}(?:voice\s?mail|mailbox)|(?:mailbox|voicemail).{0,25}(?:full|not (?:set up|available))|(?:your|the) call has been (?:forwarded|sent).{0,45}(?:voice\s?mail|voice message|messaging system))\b/i.test(
       value,
     );
   const unavailable =
@@ -144,6 +159,9 @@ export function classifyAnswer(text: string, screening = false): Decision {
         ? "mailbox-announcement"
         : "message-invitation-and-greeting",
     };
+  if (!quotedAnnouncement && !menus && unavailableToAnswer.test(value) && callbackPromise.test(value) &&
+      !/\?|\b(?:returning your call|calling you back)\b/i.test(value))
+    return { kind: "voicemail", confidence: 0.78, evidence: "unavailability-and-callback" };
   if (
     message &&
     !quoted &&
@@ -347,8 +365,8 @@ export class CallHandling {
       }
       if (rejected || this.recordDigit) return { action: "wait" };
     }
-    const departmentMenu = /\b(?:sales|billing|support|appointments|operator|representative|reception|departments?)\b/i.test(text);
-    if (decision.kind === "ivr" && (!final || !departmentMenu || optionalMailboxMenu.test(text))) {
+    if (decision.kind === "ivr") {
+      if (final && hasRoutingOption(text)) return;
       if (final && postRecordingMenu.test(text) && !directRecordingGreeting(text))
         return this.finish("voicemail-message-unconfirmed", now);
       this.trace.log("voicemail.optional_menu_ignored", { final, state: this.state, reason: "follow-configured-voicemail-action" });
@@ -367,12 +385,19 @@ export class CallHandling {
       text,
       this.screeningEncountered && this.state.startsWith("screening"),
     );
+    if (this.state === "human" && (decision.evidence === "unavailability-and-callback" ||
+        decision.evidence === "contact-details-and-callback") && !directRecordingGreeting(text)) {
+      decision = { kind: "human", confidence: 0.7, evidence: "callback-during-conversation" };
+    }
     if (final && decision.evidence === "truncated-voicemail-forwarding") {
       decision = { ...decision, confidence: 0.9 };
     }
     if (decision.evidence === "mailbox-unavailable" && this.outbound && this.agent.voicemailDetection.enabled)
       return final ? this.finish("voicemail-unavailable", now) : { action: "wait" };
     if (decision.evidence === "screening-acknowledgement") return { action: "wait" };
+    if (this.state === "unknown" && now - this.voicemailCandidateAt <= 10000 &&
+        /^(?:thanks|thank you|goodbye)[.! ]*$/i.test(text.trim()))
+      return { action: "wait" };
     if (final && decision.evidence === "transfer-announcement") this.voicemailCandidateAt = -Infinity;
     if (this.state === "voicemail" || this.state === "voicemail-speaking") {
       const action = this.observeMailbox(text, final, decision, now);

@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import {
+  defaultTransferFailureMessage,
   warmTransferSchema,
   toolSchema,
   type ToolInput,
@@ -276,7 +277,7 @@ export function ToolEditor({
                 />
               </label>
               <label>
-                Fallback message to caller
+                Fallback message when the recipient is unavailable
                 <textarea
                   value={tool.warmTransfer.fallbackMessage}
                   onChange={(e) =>
@@ -289,6 +290,18 @@ export function ToolEditor({
                     })
                   }
                   required
+                />
+              </label>
+              <label>
+                Message if the transfer connection fails
+                <textarea
+                  value={tool.warmTransfer.technicalFailureMessage ?? ""}
+                  placeholder={defaultTransferFailureMessage}
+                  maxLength={1000}
+                  onChange={(e) => setTool({
+                    ...tool,
+                    warmTransfer: { ...tool.warmTransfer, technicalFailureMessage: e.target.value || undefined },
+                  })}
                 />
               </label>
               <label className="check">

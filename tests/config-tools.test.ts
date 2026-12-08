@@ -225,6 +225,20 @@ test("custom functions validate arguments and correlate correlated webhook resul
   );
 });
 
+test("a public tool update preserves that tool's configured warm transfer messages", async () => {
+  const { mergeTool, toToolInput } = await import("../server/api/v1/mappers/tool");
+  const tool = { ...transfer(), id: "dispatch" };
+  assert.ok(tool.type === "transferCall");
+  tool.transferMode = "warm";
+  tool.warmTransfer.fallbackMessage = "Dispatch is unavailable.";
+  tool.warmTransfer.technicalFailureMessage = "The connection to dispatch failed.";
+  const saved = toToolInput(mergeTool(tool, { function: { description: "Route incoming calls" } }), tool);
+  assert.ok(saved.type === "transferCall");
+  assert.equal(saved.description, "Route incoming calls");
+  assert.equal(saved.warmTransfer.fallbackMessage, tool.warmTransfer.fallbackMessage);
+  assert.equal(saved.warmTransfer.technicalFailureMessage, tool.warmTransfer.technicalFailureMessage);
+});
+
 test("DTMF tool API round-trips navigation and timing without changing legacy tools", async () => {
   const { toolBodySchema } = await import("../server/api/v1/schemas/tool");
   const { toToolInput, toApiToolBody } =

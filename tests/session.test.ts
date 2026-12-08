@@ -2,7 +2,99 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ModelRequest } from "../server/core/ports";
 import { toolSchema } from "../lib/config";
+import { CallTrace } from "../server/observability/trace";
 import { agent, harness, tick, until } from "./helpers";
+
+test("presence checks release a prepared human reply without losing speech or restarting the model", async t => {
+  const trace = new CallTrace("CA-silent-reply");
+  let requests = 0;
+  const h = harness({ direction: "outbound", trace, agent: agent({ startSpeakingPlan: { waitSeconds: 2.9 } }) }, {
+    model: { async *stream() { requests++; yield { type: "text", text: "Hi, thanks for picking up." }; }, complete: async () => "" },
+  });
+  t.after(() => h.session.close());
+  await tick();
+  h.events.onEnd("This is Jamie.");
+  await until(() => h.spoken.length > 0);
+  assert.equal(h.sent.length, 0);
+  h.events.onSpeechStart();
+  h.events.onResume();
+  h.events.onPartial("Are you there");
+  h.events.onEnd("Are you there?");
+  h.events.onEnd("Hello?");
+  await until(() => trace.view().events.some(e => e.event === "playback.done"));
+  assert.equal(requests, 1);
+  assert.deepEqual(trace.view().transcript.filter(r => r.role === "caller").map(r => r.text), ["This is Jamie.", "Are you there?", "Hello?"]);
+  assert.equal(trace.view().events.some(e => e.event === "playback.clear"), false);
+});
+
+test("a substantive correction cancels a pending answer before its first audio", async t => {
+  const trace = new CallTrace("CA-correction");
+  const users: string[] = [];
+  const h = harness({ direction: "outbound", trace, agent: agent({ startSpeakingPlan: { waitSeconds: 2.9 } }) }, {
+    model: { async *stream(req) {
+      users.push(req.messages.findLast(m => m.role === "user")!.content);
+      yield { type: "text", text: users.length === 1 ? "Good morning." : "Understood." };
+    }, complete: async () => "" },
+  });
+  t.after(() => h.session.close());
+  h.events.onEnd("This is Jamie.");
+  await until(() => h.spoken.length === 1);
+  h.events.onPartial("I have a different question");
+  assert.equal(trace.view().events.find(e => e.event === "barge_in")?.detail.reason, "partial-transcript");
+  h.events.onEnd("I have a different question.");
+  await until(() => users.length === 2);
+  h.events.onEnd("Hello?");
+  await until(() => trace.view().events.some(e => e.event === "playback.done"));
+  assert.deepEqual(trace.view().transcript.filter(line => line.role === "agent").map(line => line.text), ["Understood."]);
+});
+
+test("an unsolicited transfer tool call on an outbound greeting recovers with a spoken reply", async t => {
+  const trace = new CallTrace("CA-unsolicited");
+  const transfer = { ...toolSchema.parse({ type: "transferCall", name: "transfer", description: "Support",
+    destinations: [{ id: "support", number: "+14155550123", description: "Support" }] }), id: "test-transfer" };
+  let requests = 0, executions = 0;
+  const h = harness({ direction: "outbound", tools: [transfer], trace }, {
+    model: { async *stream(req) {
+      requests++;
+      assert.equal(req.tools?.some(t => t.name === "transfer"), false);
+      if (requests === 1) yield { type: "tool-call", call: { id: "unoffered", name: "transfer", arguments: '{"destinationId":"support"}' } };
+      else yield { type: "text", text: "Hi, thanks for picking up." };
+    }, complete: async () => "" },
+    executeTool: async () => { executions++; return { terminal: true, result: {} }; },
+  });
+  t.after(() => h.session.close());
+  h.events.onEnd("Hello?");
+  await until(() => trace.view().events.some(e => e.event === "playback.done"));
+  assert.deepEqual(h.spoken, ["Hi, thanks for picking up."]);
+  assert.equal(requests, 2);
+  assert.equal(executions, 0);
+});
+
+test("short answers during playback survive to the next reply and pure backchannels remain in the transcript", async t => {
+  const trace = new CallTrace("CA-overlap");
+  const modelTurns: string[] = [];
+  const h = harness({ direction: "outbound", trace }, {
+    model: { async *stream(r) {
+      modelTurns.push(r.messages.at(-1)!.content);
+      yield { type: "text", text: modelTurns.length === 1 ? "Which day works?" : "Thanks, I heard you." };
+    }, complete: async () => "" },
+  });
+  t.after(() => h.session.close());
+  h.setAutoMark(false);
+  h.events.onEnd("Hello?");
+  const marks = () => h.sent.filter((m: any) => m.event === "mark") as { mark: { name: string } }[];
+  await until(() => marks().length === 1);
+  h.events.onEnd("Tomorrow.");
+  assert.equal(trace.view().transcript.filter(r => r.text === "Tomorrow.").length, 1);
+  assert.equal(modelTurns.length, 1);
+  h.session.handleMark(marks()[0].mark.name);
+  await until(() => marks().length === 2);
+  h.events.onEnd("Okay.");
+  h.session.handleMark(marks()[1].mark.name);
+  await tick();
+  assert.deepEqual(modelTurns, ["Hello?", "Tomorrow."]);
+  assert.equal(trace.view().transcript.filter(r => r.text === "Okay.").length, 1);
+});
 test("all three first-message modes have distinct behavior", async (t) => {
   const waiting = harness();
   t.after(() => waiting.session.close());

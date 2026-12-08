@@ -13,7 +13,6 @@ import {
 } from "./preparation";
 import { base64ByteLength } from "./audio";
 import { TurnGate } from "./gate";
-import { delay } from "./timing";
 import { withoutAudioTags } from "../../lib/voice";
 
 const MAX_UTTERANCE_SECONDS = 180;
@@ -160,6 +159,7 @@ export class SpeechStream {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pending.length = 0;
     this.signal.removeEventListener("abort", this.onAbort);
     this.synth?.close();
     this.unsubscribe?.();
@@ -207,10 +207,9 @@ export class SpeechStream {
   }
 
   private async release(): Promise<void> {
-    const committedAt = await this.gate.until(this.signal);
-    const floor = committedAt + (this.options.floorMs ?? 0) - Date.now();
-    if (floor > 0) await delay(floor, this.signal);
+    await this.gate.waitForPlayback(this.signal, this.options.floorMs ?? 0);
     this.signal.throwIfAborted();
+    if (this.disposed) return;
     for (const payload of this.pending.splice(0)) this.transmit(payload);
     this.released = true;
   }

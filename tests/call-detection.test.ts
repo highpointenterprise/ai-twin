@@ -7,6 +7,60 @@ import { agent, harness, tick, until } from "./helpers";
 import { toolSchema } from "../lib/config";
 import { CallTrace } from "../server/observability/trace";
 import { callOutcome } from "../lib/call-outcomes";
+import { allowsOutboundTransfer } from "../server/engine/turn-policy";
+
+test("recorded callback instructions take precedence over a greeting or a request for caller identity", () => {
+  for (const prompt of [
+    "Hi. You've reached my voice mail. Please leave a message, and I'll call you back.",
+    "I'm with a client. Please leave your name, phone number, and the reason for your message, and I will return your call.",
+  ]) {
+    const h = new CallHandling(configured(), trace, true, true, 0);
+    assert.equal(h.observe(prompt, true, 1100).action, "wait");
+    assert.equal(h.state, "voicemail");
+    assert.equal(h.observe("Thanks.", true, 1420).action, "wait");
+    assert.equal(h.beep(1900).action, "leave-message");
+  }
+  assert.equal(classifyAnswer("Please record your name and reason for calling. I'll see if this person is available.").kind, "screening");
+  assert.equal(classifyAnswer("Hey there, sorry I missed your call. I'm calling you back. Can we talk now?").kind, "human");
+  const uncertain = new CallHandling(configured(), trace, true, true, 0);
+  uncertain.observe("Please leave a message.", true, 100);
+  assert.equal(uncertain.observe("Thanks.", true, 500).action, "wait");
+  assert.equal(uncertain.beep(900).action, "leave-message");
+});
+
+test("indirect callback language needs corroboration and preserves a live conversation", () => {
+  for (const phrase of [
+    "Hey there. Sorry I missed your call. You can shoot me a text. I'll give you a callback as soon as I can.",
+    "We're unavailable until the workshop opens. We'll get back to you later.",
+    "I'm away from the phone at rehearsal. I'll return your call when we finish.",
+  ]) {
+    const pending = new CallHandling(configured(), trace, true, true, 0);
+    assert.equal(pending.observe(phrase, true, 100).action, "wait");
+    assert.equal(pending.state, "unknown");
+    assert.equal(pending.observe("Thanks.", true, 200).action, "wait");
+    assert.equal(pending.beep(600).action, "leave-message");
+
+    const live = new CallHandling(configured(), trace, true, true, 0);
+    live.observe("Hello, how can I help?", true, 100);
+    assert.equal(live.observe(phrase, true, 200).action, "conversation");
+    assert.equal(live.state, "human");
+    assert.equal(live.beep(300).action, "none");
+  }
+});
+
+test("outbound transfer needs a request, an accepted offer, or an established conversation", () => {
+  assert.equal(allowsOutboundTransfer("Hi, this is Jamie.", "", false), false);
+  assert.equal(allowsOutboundTransfer("Yes.", "Is this Jamie?", false), false);
+  assert.equal(allowsOutboundTransfer("Yes.", "Would you like me to connect you?", false), true);
+  assert.equal(allowsOutboundTransfer("Could you put me through to sales?", "", false), true);
+  assert.equal(allowsOutboundTransfer("May I speak with the loan officer?", "", false), true);
+  for (const destination of ["ward seven", "dispatch", "the costume department", "the night baker"]) {
+    assert.equal(allowsOutboundTransfer(`Please transfer to ${destination}.`, "", false), true);
+    assert.equal(allowsOutboundTransfer(`I already talk to ${destination} every week.`, "", false), false);
+  }
+  assert.equal(allowsOutboundTransfer("No thanks.", "Should I connect you?", true), false);
+  assert.equal(allowsOutboundTransfer("Don't transfer me.", "", true), false);
+});
 
 const configured = () =>
   agent({
@@ -74,6 +128,29 @@ test("voicemail without a detected beep follows the configured fallback instead 
   hangup.voicemailDetection.action = "hangup";
   const stop = new CallHandling(hangup, trace, true, true, 0);
   assert.equal(stop.observe("At the tone please record your message. Press one for more options.", true, 100).reason, "voicemail");
+});
+
+test("a mailbox yields to explicit keypad routes regardless of the department name", () => {
+  for (const menu of [
+    "For costume fittings, press two.",
+    "Press three for fleet maintenance.",
+    "For more options press one, or for the pastry kitchen press four.",
+  ]) {
+    const h = new CallHandling(configured(), trace, true, true, 0);
+    h.observe("You've reached our voicemail.", true, 100);
+    assert.equal(h.state, "voicemail");
+    h.observe(menu, false, 150);
+    assert.equal(h.state, "voicemail");
+    h.observe(menu, true, 200);
+    assert.equal(h.state, "ivr");
+    assert.equal(h.tick(450).action, "menu");
+  }
+  for (const menu of ["For more options, press four.", "Press two for a callback number.", "To send a fax, press three."]) {
+    const h = new CallHandling(configured(), trace, true, true, 0);
+    h.observe("You've reached our voicemail.", true, 100);
+    h.observe(menu, true, 200);
+    assert.equal(h.state, "voicemail");
+  }
 });
 
 test("a session leaves its voicemail message instead of invoking keypad or repeating its opening", async t => {

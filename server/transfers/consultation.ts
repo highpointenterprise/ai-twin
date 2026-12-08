@@ -132,7 +132,7 @@ export function createConsultationSession(
           !last ||
           !spoken ||
           !quoted ||
-          !(spoken.includes(quoted) || quoted.includes(spoken)) ||
+          spoken !== quoted ||
           last.startsWith("[Caller pressed")
         ) {
           init.trace.log("warm.quote_mismatch", {
@@ -159,6 +159,7 @@ export function createConsultationSession(
         ctx.signal.throwIfAborted();
         if (r.phase !== "consulting")
           throw new Error("Consultation ended before acceptance verification.");
+        ctx.recipientAccepted?.();
         await ctx.speak(r.plan.connectMessage);
         ctx.signal.throwIfAborted();
         await coordinator.accept(r.id, ctx.callSid);

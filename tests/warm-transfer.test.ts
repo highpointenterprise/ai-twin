@@ -245,6 +245,7 @@ test("rejection restores full caller context and waits for resumed media confirm
   assert.equal(f.operations.filter((v) => v === "dial").length, 1);
   const resumed = f.contexts.get(r.resumeContextId!)!;
   assert.equal(resumed.agent.firstMessage, f.tool.warmTransfer.fallbackMessage);
+  assert.equal(resumed.fallbackEndedReason, "transfer-canceled");
   assert.match(resumed.history![0].content, /order 123/);
   assert.equal(resumed.history!.at(-1)?.role, "tool");
   assert.match(resumed.history!.at(-1)!.content, /declined/);
@@ -255,6 +256,28 @@ test("rejection restores full caller context and waits for resumed media confirm
   assert.equal(r.phase, "returned");
   assert.equal(f.operations.filter((v) => v.endsWith(":resume")).length, 1);
 });
+test("a consultation provider failure reports the failed connection without claiming the recipient was busy", async t => {
+  const f = setup(t);
+  f.tool.warmTransfer.fallbackMessage = "The team is busy right now.";
+  const id = f.start();
+  await f.dialed(id);
+  await f.answered(id);
+  await f.service.rollback(id, "consultation-provider-error");
+  const resumed = f.contexts.get(f.service.get(id).resumeContextId!)!;
+  assert.equal(resumed.fallbackEndedReason, "transfer-failed");
+  assert.equal(resumed.agent.firstMessage, "I couldn’t connect the transfer.");
+});
+test("a transfer connection failure uses the message configured on that transfer tool", async t => {
+  const f = setup(t);
+  f.tool.warmTransfer.technicalFailureMessage = "La conexión se interrumpió.";
+  const id = f.start();
+  await f.dialed(id);
+  await f.answered(id);
+  await f.service.rollback(id, "bridge-timeout");
+  const resumed = f.contexts.get(f.service.get(id).resumeContextId!)!;
+  assert.equal(resumed.agent.firstMessage, f.tool.warmTransfer.technicalFailureMessage);
+  assert.equal(resumed.fallbackEndedReason, "transfer-failed");
+});
 for (const reason of ["busy", "no-answer", "failed", "canceled", "completed"])
   test(`recipient ${reason} recovers caller without redialing`, async (t) => {
     const f = setup(t),
@@ -263,6 +286,11 @@ for (const reason of ["busy", "no-answer", "failed", "canceled", "completed"])
     await f.service.operatorStatus(id, "CA-operator", "+14155550123", reason);
     await until(() => !!f.service.get(id).resumeContextId);
     assert.equal(f.service.get(id).reason, `operator-${reason}`);
+    if (reason === "busy" || reason === "no-answer") {
+      const resumed = f.contexts.get(f.service.get(id).resumeContextId!)!;
+      assert.equal(resumed.fallbackEndedReason, `transfer-${reason}`);
+      assert.equal(resumed.agent.firstMessage, f.tool.warmTransfer.fallbackMessage);
+    }
     assert.equal(f.operations.filter((v) => v === "dial").length, 1);
   });
 for (const reason of ["voicemail", "ivr", "unavailable", "cannot-confirm"])
@@ -409,14 +437,19 @@ test("Twilio hold and bridge XML keep consultation private and use a valid built
   assert.equal(wav.readUInt32LE(40), wav.length - 44);
 });
 
-test("agentic recipient conversation answers a question and only bridges after quoted acceptance", async (t) => {
+for (const withdrawal of [false, true]) test(
+  withdrawal ? "a recipient can withdraw verified acceptance during the announcement" :
+    "an incidental greeting during the announcement preserves verified acceptance",
+  async (t) => {
   const f = setup(t);
   f.tool.warmTransfer.firstMessage =
     "Hello, I have a caller with an order problem. Can you take the call?";
+  f.snapshot.agent.stopSpeakingPlan.acknowledgementPhrases = ["copiado"];
   const id = f.start();
   await f.dialed(id);
   const contextId = (await f.answered(id))!;
   let events!: TranscriberEvents, session!: ConversationSession;
+  let connectionMark: string | undefined;
   const spoken: string[] = [];
   const engine: EngineDeps = {
     transcribe: (e) => {
@@ -440,6 +473,10 @@ test("agentic recipient conversation answers a question and only bridges after q
           return;
         }
         const user = req.messages.findLast((m) => m.role === "user")?.content;
+        if (user === "Wait, I cannot take this call.") {
+          yield { type: "tool-call", call: { id: "cancel", name: "transferCancel", arguments: '{"reason":"declined"}' } };
+          return;
+        }
         if (user === "Yes, I can take this caller.")
           yield {
             type: "tool-call",
@@ -467,7 +504,9 @@ test("agentic recipient conversation answers a question and only bridges after q
       trace: f.traces.for("CA-operator"),
       send: (message) => {
         const m = message as { event: string; mark?: { name: string } };
-        if (m.event === "mark")
+        if (m.event === "mark" && spoken.at(-1) === f.tool.warmTransfer.connectMessage)
+          connectionMark = m.mark!.name;
+        else if (m.event === "mark")
           queueMicrotask(() => session.handleMark(m.mark!.name));
       },
     },
@@ -483,7 +522,18 @@ test("agentic recipient conversation answers a question and only bridges after q
   assert.equal(f.service.get(id).phase, "consulting");
   assert.match(spoken[1], /order 123/);
   events.onEnd("Yes, I can take this caller.");
-  await until(() => f.service.get(id).phase === "connected");
+  await until(() => !!connectionMark);
+  assert.equal(f.service.get(id).phase, "consulting");
+  const interjections = withdrawal ? ["Wait, I cannot take this call."] : ["Hi. This is", "The desk is", "Copiado."];
+  for (const interjection of interjections) {
+    events.onSpeechStart();
+    events.onPartial(interjection);
+    events.onResume();
+    events.onEnd(interjection);
+  }
+  session.handleMark(connectionMark!);
+  await until(() => f.service.get(id).phase === (withdrawal ? "returning" : "connected"));
+  assert.equal(f.operations.filter(op => op.endsWith(":bridge")).length, withdrawal ? 0 : 1);
   assert.equal(spoken.at(-1), f.tool.warmTransfer.connectMessage);
 });
 

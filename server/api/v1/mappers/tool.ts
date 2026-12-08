@@ -7,7 +7,7 @@ export type ToolDocument = ToolConfig & { createdAt: string; updatedAt: string }
 
 const isBlind = (mode: string): boolean => mode === "blind-transfer";
 
-export const toToolInput = (body: ToolBody): ToolInput => {
+export const toToolInput = (body: ToolBody, current?: ToolConfig): ToolInput => {
   switch (body.type) {
     case "function":
       return toolSchema.parse({
@@ -37,6 +37,7 @@ export const toToolInput = (body: ToolBody): ToolInput => {
         transferMode: warm ? "warm" : "blind",
         timeoutSeconds: first.transferPlan?.timeout,
         warmTransfer: {
+          ...(current?.type === "transferCall" ? current.warmTransfer : {}),
           firstMessage: first.transferPlan?.message,
           holdAudioUrl: first.transferPlan?.holdAudioUrl,
         },

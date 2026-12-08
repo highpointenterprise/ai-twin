@@ -33,8 +33,9 @@ export const toolRoutes = ({ registry, listing, assistants, orgId }: ToolRouteDe
 
   router.patch("/:id", asyncRoute(async (req, res) => {
     const { id } = idParams.parse(req.params);
-    const merged = mergeTool(await registry.get(id), req.body ?? {});
-    const saved = await registry.save(toToolInput(merged), id);
+    const current = await registry.get(id);
+    const merged = mergeTool(current, req.body ?? {});
+    const saved = await registry.save(toToolInput(merged, current), id);
     res.json(toApiTool(saved as ToolDocument, orgId));
   }));
 

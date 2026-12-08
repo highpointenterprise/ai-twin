@@ -85,6 +85,7 @@ export interface ConversationSnapshot {
   deadline: number;
 }
 export interface ToolContext {
+  recipientAccepted?: () => void;
   trace?: ProviderTrace;
   handoff?: (pending: boolean) => void;
   sendDtmf?: (keys: string, durationMs: number, gapMs: number) => Promise<void>;
@@ -236,6 +237,7 @@ export interface SessionInit {
   warmTransferId?: string;
   resumeTransferId?: string;
   endAfterFirstMessage?: boolean;
+  fallbackEndedReason?: import("../store/contexts").CallContext["fallbackEndedReason"];
   transportClose?: () => void;
   direction?: "inbound" | "outbound";
   tools?: ToolConfig[];

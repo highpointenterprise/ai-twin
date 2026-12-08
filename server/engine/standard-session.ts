@@ -16,8 +16,8 @@ import { SpeechOutput, type SpeechStream } from "../speech/output";
 import { audioRms } from "../speech/audio";
 import { TurnGate } from "../speech/gate";
 import { SpeechSegmenter } from "../speech/segmenter";
-import { delay, normalizePhrase, shouldInterrupt } from "../speech/timing";
-import { continuationHoldMs } from "./turn-policy";
+import { containsPhrase, delay, normalizePhrase, shouldInterrupt } from "../speech/timing";
+import { allowsOutboundTransfer, continuationHoldMs, isPresenceCheck, isUnfinishedUtterance, mayBePresenceCheck } from "./turn-policy";
 import { CallHandling, UNLISTED_MENU_KEY, type HandlingResult } from "../calls/detection";
 import { BeepDetector } from "../calls/beep";
 import { RingbackDetector } from "../calls/ringback";
@@ -42,6 +42,10 @@ export class StandardSession implements ConversationSession {
   private menuPending = false;
   private readonly history: ChatMessage[] = [];
   private turn?: AbortController;
+  private pendingReplyGate?: TurnGate;
+  private overlap?: { text: string; lastVoicedAt?: number };
+  private verifiedTransfer?: AbortSignal;
+  private exchangedWithHuman = false;
   private running: Promise<void> = Promise.resolve();
   private closed = false;
   private ending = false;
@@ -159,6 +163,10 @@ export class StandardSession implements ConversationSession {
           },
           onPartial: (text) => {
             if (this.dtmfHandoff || this.closed) return;
+            if (this.announcingConnection) {
+              if (this.recipientInterrupts(text)) this.interrupt("recipient-interrupted-connection");
+              return;
+            }
             if (text.trim()) this.ringback.reset();
             const decision = this.handling.observe(text, false);
             this.handleDecision(decision);
@@ -166,7 +174,9 @@ export class StandardSession implements ConversationSession {
               this.turn &&
               !this.speculating &&
               !this.handling.automated &&
-              shouldInterrupt(text, init.agent.stopSpeakingPlan)
+              shouldInterrupt(text, init.agent.stopSpeakingPlan) &&
+              (!this.pendingReplyGate || !mayBePresenceCheck(text) ||
+                init.agent.stopSpeakingPlan.interruptionPhrases.some(p => containsPhrase(text, p)))
             )
               this.interrupt("partial-transcript");
           },
@@ -176,7 +186,7 @@ export class StandardSession implements ConversationSession {
             init.trace.log("stt.turn_resumed");
             if (
               this.handling.state === "voicemail-speaking" ||
-              this.handling.sendingDtmf
+              this.handling.sendingDtmf || this.announcingConnection || this.pendingReplyGate
             )
               return;
             if (this.speculating) this.cancelSpeculation();
@@ -231,7 +241,7 @@ export class StandardSession implements ConversationSession {
         this.run(async (signal) => {
           await this.speak(init.agent.firstMessage, signal, true);
           if (init.endAfterFirstMessage)
-            await this.end("warm-transfer-fallback-ended");
+            await this.end(init.fallbackEndedReason ?? "warm-transfer-fallback-ended");
         });
     });
   }
@@ -276,6 +286,7 @@ export class StandardSession implements ConversationSession {
       this.turn &&
       !this.speculating &&
       voiced &&
+      !this.pendingReplyGate && !this.announcingConnection &&
       !this.handling.automated &&
       this.init.agent.stopSpeakingPlan.numWords === 0 &&
       this.voicedMs >= this.init.agent.stopSpeakingPlan.voiceSeconds * 1000
@@ -317,9 +328,24 @@ export class StandardSession implements ConversationSession {
     });
     this.turn.abort();
     this.turn = undefined;
+    this.pendingReplyGate = undefined;
+    this.overlap = undefined;
     this.output.clear();
     this.backoffUntil =
       Date.now() + this.init.agent.stopSpeakingPlan.backoffSeconds * 1000;
+  }
+
+  private get phoneConversation(): boolean {
+    return !this.init.purpose || this.init.purpose === "conversation";
+  }
+
+  private get announcingConnection(): boolean {
+    return !!this.verifiedTransfer && this.turn?.signal === this.verifiedTransfer && !this.verifiedTransfer.aborted;
+  }
+
+  private recipientInterrupts(text: string): boolean {
+    return /\b(?:no|nope|stop|wait|hold on|actually|cancel|do not|don't|cannot|can't|not ready)\b/i.test(text.replace(/’/g, "'")) ||
+      this.init.agent.stopSpeakingPlan.interruptionPhrases.some(p => containsPhrase(text, p));
   }
 
   private lastAgentText(): string {
@@ -394,6 +420,14 @@ export class StandardSession implements ConversationSession {
   private accept(transcript: string, lastVoicedAt?: number): void {
     const text = transcript.trim();
     if (!text || this.closed || this.ending || this.dtmfHandoff) return;
+    this.init.trace.say("caller", text);
+    if (this.announcingConnection) {
+      const incidental = isPresenceCheck(text) || isUnfinishedUtterance(text) ||
+        /^(?:yes|thanks|thank you|okay|ok|sure)[.! ]*$/i.test(text) ||
+        this.init.agent.stopSpeakingPlan.acknowledgementPhrases.some(p => normalizePhrase(text) === normalizePhrase(p));
+      if (incidental && !this.recipientInterrupts(text)) return;
+      this.interrupt("recipient-interrupted-connection");
+    }
     this.ringback.reset();
     const wasAutomated = this.handling.automated;
     const wasScreening = this.handling.state.startsWith("screening");
@@ -404,20 +438,29 @@ export class StandardSession implements ConversationSession {
       this.init.trace.log("screening.human_pickup");
     }
     if (decision.action !== "conversation") {
-      this.init.trace.say("caller", text);
       this.handleDecision(decision, text);
       return;
     }
-    // A final transcript can itself be a backchannel; don't cancel ongoing audio for it.
+    if (this.pendingReplyGate && !this.output.active && isPresenceCheck(text)) {
+      this.pendingReplyGate.expeditePlayback();
+      this.init.trace.log("turn.presence_check", { action: "release-pending-reply" });
+      return;
+    }
     if (
       !wasAutomated &&
       !this.speculating &&
       this.output.active &&
       !shouldInterrupt(text, this.init.agent.stopSpeakingPlan)
-    )
+    ) {
+      if (this.phoneConversation) {
+        this.overlap = { text: [this.overlap?.text, text].filter(Boolean).join(" ").slice(-4000), lastVoicedAt };
+        this.init.trace.log("turn.speech_during_playback", { characters: text.length });
+      }
       return;
+    }
     this.eotAt = Date.now();
-    const merged = this.carry ? `${this.carry} ${text}` : text;
+    const merged = [this.carry, this.overlap?.text, text].filter(Boolean).join(" ");
+    this.overlap = undefined;
     const continued = merged !== text;
     this.carry = "";
     const hold = continued
@@ -431,17 +474,17 @@ export class StandardSession implements ConversationSession {
           this.pendingHold = undefined;
           this.waitingForScreener = false;
           this.menuPending = false;
-          this.commit(merged, true, lastVoicedAt);
+          this.commit(merged, lastVoicedAt);
         }, hold),
       };
       return;
     }
     this.waitingForScreener = false;
     this.menuPending = false;
-    this.commit(merged, true, lastVoicedAt);
+    this.commit(merged, lastVoicedAt);
   }
 
-  private commit(text: string, logTranscript = true, lastVoicedAt?: number): void {
+  private commit(text: string, lastVoicedAt?: number): void {
     if (this.closed || this.ending) return;
     const speculation = this.speculation;
     if (
@@ -451,20 +494,21 @@ export class StandardSession implements ConversationSession {
       !speculation.controller.signal.aborted
     ) {
       this.speculation = undefined;
-      this.init.trace.say("caller", text);
       this.history.push({ role: "user", content: text });
       this.init.trace.log("speculation.adopted");
       speculation.gate.commit(lastVoicedAt);
+      if (this.phoneConversation && this.handling.state === "human") this.pendingReplyGate = speculation.gate;
       return;
     }
     if (speculation) this.cancelSpeculation();
-    if (logTranscript) this.init.trace.say("caller", text);
+    const gate = TurnGate.open(lastVoicedAt);
     this.run(async (signal) => {
       this.history.push({ role: "user", content: text });
       if (Date.now() < this.backoffUntil)
         await delay(this.backoffUntil - Date.now(), signal);
-      await this.respond(signal, { gate: TurnGate.open(lastVoicedAt) });
+      await this.respond(signal, { gate });
     });
+    if (this.phoneConversation && this.handling.state === "human") this.pendingReplyGate = gate;
   }
 
   private handleDecision(
@@ -521,7 +565,7 @@ export class StandardSession implements ConversationSession {
       this.init.trace.log("ivr.menu_ready", {
         elapsedMs: Date.now() - this.began,
       });
-      this.commit(text, false);
+      this.commit(text);
     } else if (decision.action === "conversation" && text) {
       this.menuPending = false;
       this.waitingForScreener = false;
@@ -534,6 +578,8 @@ export class StandardSession implements ConversationSession {
     screening = false,
   ): void {
     this.turn?.abort();
+    this.pendingReplyGate = undefined;
+    this.overlap = undefined;
     clearTimeout(this.idleTimer);
     const controller = new AbortController();
     this.turn = controller;
@@ -586,6 +632,16 @@ export class StandardSession implements ConversationSession {
           this.speculation = undefined;
         if (this.turn === controller) {
           this.turn = undefined;
+          this.pendingReplyGate = undefined;
+          const overlap = this.overlap;
+          this.overlap = undefined;
+          if (overlap && !this.closed && !this.ending && !this.dtmfHandoff && !this.handling.automated) {
+            const acknowledgement = this.init.agent.stopSpeakingPlan.acknowledgementPhrases.some(p => normalizePhrase(p) === normalizePhrase(overlap.text));
+            if (!acknowledgement || this.lastAgentText().trimEnd().endsWith("?")) {
+              this.commit(overlap.text, overlap.lastVoicedAt);
+              return;
+            }
+          }
           this.armIdle(screening);
         }
       });
@@ -621,6 +677,7 @@ export class StandardSession implements ConversationSession {
   }
 
   private markFirstAudio(at: number): void {
+    this.pendingReplyGate = undefined;
     if (!this.eotAt) return;
     this.firstAudioLatencyMs = at - this.eotAt;
     this.init.trace.log("turn.latency", {
@@ -662,8 +719,7 @@ export class StandardSession implements ConversationSession {
     this.init.trace.say("agent", `${heard} [interrupted]`);
   }
 
-  private systemContent(ivrRule: string): string {
-    const tools = this.init.tools ?? [];
+  private systemContent(ivrRule: string, tools: NonNullable<SessionInit["tools"]>): string {
     return (
       buildSystemPrompt(this.init.agent, this.init.brief) +
       "\n" +
@@ -684,7 +740,7 @@ export class StandardSession implements ConversationSession {
     } = {},
   ): Promise<void> {
     const { opening, draft, gate: turnGate } = options;
-    const phoneConversation = !this.init.purpose || this.init.purpose === "conversation";
+    const phoneConversation = this.phoneConversation;
     const unconfirmedAnswer = phoneConversation && this.init.direction === "outbound" && this.handling.state === "unknown";
     const allowTools = (options.allowTools ?? true) && !unconfirmedAnswer;
     const replyGate = turnGate ?? TurnGate.open();
@@ -692,7 +748,12 @@ export class StandardSession implements ConversationSession {
     let reconsideredMenu = false;
     const { agent } = this.init;
 
-    const tools = this.init.tools ?? [];
+    const attached = this.init.tools ?? [];
+    const caller = draft ?? this.history.findLast(m => m.role === "user")?.content ?? "";
+    const restrictTransfers = phoneConversation && this.init.direction === "outbound" &&
+      attached.some(t => t.type === "transferCall") &&
+      !allowsOutboundTransfer(caller, this.lastAgentText(), this.exchangedWithHuman);
+    const tools = restrictTransfers ? attached.filter(t => t.type !== "transferCall") : attached;
     const buffered =
       allowTools &&
       tools.some(
@@ -717,7 +778,7 @@ export class StandardSession implements ConversationSession {
       const messages: ChatMessage[] = [
         {
           role: "system",
-          content: this.systemContent(ivrRule),
+          content: this.systemContent(ivrRule, tools),
         },
         ...this.history,
         ...(round === 0 && draft
@@ -820,6 +881,7 @@ export class StandardSession implements ConversationSession {
           if (!route) {
             if (!streaming) stream.write(text);
             await this.finishSpeech(stream, signal, true);
+            if (!opening && this.handling.state === "human" && stream.firstAudioAt) this.exchangedWithHuman = true;
             return;
           }
           stream.write(route.spoken);
@@ -859,6 +921,14 @@ export class StandardSession implements ConversationSession {
           continue;
         }
         const [call] = calls;
+        if (restrictTransfers && attached.some(t => t.type === "transferCall" && t.name === call.name)) {
+          this.init.trace.log("transfer.selection_blocked", { reason: "missing-conversation-evidence" });
+          this.history.push({ role: "tool", toolCallId: call.id, content: "Transfer unavailable. Continue the conversation with the caller." });
+          if (round === 0) continue;
+          stream.dispose();
+          await this.speak("I'm here. How can I help?", signal, false, 0);
+          return;
+        }
         const concurrent =
           tools.find((t) => t.name === call.name)?.type === "function";
         let outcome: { terminal?: boolean; waitForUser?: boolean; unlistedKey?: boolean };
@@ -915,6 +985,7 @@ export class StandardSession implements ConversationSession {
       signal.throwIfAborted();
       if (!tool || !this.deps.executeTool)
         throw new Error("Tool is not attached to this assistant.");
+      this.pendingReplyGate = undefined;
       if (this.handling.automated && !(tool.type === "dtmf" && (this.handling.state === "ivr" || recordDigit)))
         throw new Error("This tool cannot run during an automated greeting or recording.");
       if (tool.type === "dtmf" && !this.executed.has(call.id)) {
@@ -977,6 +1048,10 @@ export class StandardSession implements ConversationSession {
             deadline: this.deadline,
           },
           signal,
+          ...(this.init.purpose === "warm-consultation" ? { recipientAccepted: () => {
+            signal.throwIfAborted();
+            this.verifiedTransfer = signal;
+          } } : {}),
           handoff: (pending) => {
             this.dtmfHandoff = pending;
             this.init.holdMediaLease?.(pending);
@@ -1005,6 +1080,7 @@ export class StandardSession implements ConversationSession {
         toolCallId: call.id,
       });
     } catch (error) {
+      if (this.verifiedTransfer === signal) this.verifiedTransfer = undefined;
       outcome = {
         ...(tool?.type === "dtmf" ? { waitForUser: true } : {}),
         result: {

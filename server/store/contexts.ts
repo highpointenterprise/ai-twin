@@ -13,6 +13,7 @@ export interface CallContext {
   warmTransferId?: string;
   resumeTransferId?: string;
   endAfterFirstMessage?: boolean;
+  fallbackEndedReason?: "transfer-busy" | "transfer-no-answer" | "transfer-failed" | "transfer-canceled";
   sid?: string;
   requestId?: string;
   from?: string;
