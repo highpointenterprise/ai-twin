@@ -43,6 +43,7 @@ export const outcomeLabels = {
   completed: "Completed",
   voicemail: "Voicemail",
   "voicemail-unavailable": "Mailbox unavailable",
+  "voicemail-message-unconfirmed": "Voicemail delivery unconfirmed",
   "transfer-timeout": "Transfer timed out",
   busy: "Busy",
   "no-answer": "No answer",
@@ -99,6 +100,7 @@ export function callOutcome(call: {
   const reason = callEndedReasonFor(call);
   let outcome: CallOutcome = "unknown";
   if (reason === "voicemail-unavailable") outcome = "voicemail-unavailable";
+  else if (reason === "voicemail-message-unconfirmed") outcome = "voicemail-message-unconfirmed";
   else if (call.endedReason === "transfer-wait-timeout") outcome = "transfer-timeout";
   else if (reason === "voicemail") outcome = "voicemail";
   else if (reason === "customer-busy") outcome = "busy";

@@ -85,6 +85,16 @@ export function assess(member: Member, events: (sid: string) => Iterable<Evidenc
         case "voicemail.message_requested": citeVm(); vm = e; break;
         case "voicemail.playback_acknowledged": vm = undefined; break;
         case "voicemail.message_interrupted": case "voicemail.playback_failed": citeVm(e); break;
+        case "voicemail.remote_message_missing":
+          add(leg.sid, "suspected issue requiring review", [e], "The mailbox accepts the offered message.",
+            "The remote prompt reported that it received no message.", "high", "Whether a later recording attempt was retained",
+            "server/calls/detection", true);
+          break;
+        case "call.handling_ended":
+          if (e.detail.reason === "voicemail-message-unconfirmed")
+            add(leg.sid, "insufficient evidence", [e], "Recording completes before the mailbox closes its recording window.",
+              "The call ended with voicemail delivery unconfirmed.", "high", "Mailbox receipt", "server/calls/detection", true);
+          break;
         case "playback.acknowledged": acknowledged = true; break;
         case "transcript.caller": caller = true; break;
         case "twilio.status":

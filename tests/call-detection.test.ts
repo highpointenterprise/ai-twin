@@ -5,6 +5,8 @@ import { BeepDetector } from "../server/calls/beep";
 import { encodeMulaw, dtmfAudio } from "../server/speech/audio";
 import { agent, harness, tick, until } from "./helpers";
 import { toolSchema } from "../lib/config";
+import { CallTrace } from "../server/observability/trace";
+import { callOutcome } from "../lib/call-outcomes";
 
 const configured = () =>
   agent({
@@ -599,4 +601,252 @@ test("a complete transfer destination cancels a partial voicemail candidate", ()
   h.observe("Your call has been forwarded to voice support.", true, 200);
   assert.equal(h.state, "transfer-wait");
   assert.equal(h.beep(300).action, "none");
+});
+
+test("recipient unavailable with a recording invitation keeps the line open; a disabled mailbox ends it", () => {
+  const h = new CallHandling(configured(), trace, true, false, 0);
+  for (const text of [
+    "Your call has been forwarded to voicemail.",
+    "Your call has been forwarded to voicemail. The person you're trying to reach is not available.",
+    "Your call has been forwarded to voicemail. The person you're trying to reach is not available. At the tone please record your message.",
+  ]) assert.equal(h.observe(text, true, 100).action, "wait");
+  assert.equal(h.beep(300).action, "leave-message");
+  const unavailable = new CallHandling(configured(), trace, true, false, 0);
+  assert.equal(unavailable.observe("You can't leave a message because the person you called has a voice mailbox that hasn’t been set up yet.", true, 100).reason, "voicemail-unavailable");
+});
+
+test("weak invitation plus beep owns playback across the original answer deadline", () => {
+  for (const beepFirst of [true, false]) {
+    const h = new CallHandling(configured(), trace, true, true, 0);
+    const invitation = "Please leave your message for Sam.";
+    if (beepFirst) h.beep(9900);
+    const decision = h.observe(invitation, true, 10000);
+    assert.equal((beepFirst ? decision : h.beep(10100)).action, "leave-message");
+    assert.equal(h.observe(invitation, true, 10200).action, "none");
+    assert.equal(h.tick(30100).action, "none");
+    assert.equal(h.state, "voicemail-speaking");
+    assert.equal(h.observe("To send a fax, press four now.", false, 31000).action, "none");
+    assert.equal(h.observe("To send a fax, press four now.", true, 31200).action, "none");
+    assert.match(h.beginDtmf(32000)!, /complete/);
+  }
+});
+
+test("personalized callback greetings, screening prompts and live callers take distinct paths", () => {
+  for (const text of [
+    "Hi. I’m not in the office right now. Please leave me your name and number, and I’ll call you back.",
+    "Thanks for calling. Please leave your name, phone, and property address, and I’ll be sure to return the call.",
+  ]) {
+    const h = new CallHandling(configured(), trace, true, true, 0);
+    assert.equal(h.observe(text, true, 100).action, "wait");
+    assert.equal(h.observe("Thank you.", true, 200).action, "wait");
+    assert.equal(h.beep(300).action, "leave-message");
+  }
+  assert.equal(classifyAnswer("Could you leave your name and phone number so I can call you back?").kind, "human");
+  assert.equal(classifyAnswer("Please record your name and reason for calling.").kind, "screening");
+  assert.equal(classifyAnswer("For sales press two or for voicemail press three.").kind, "ivr");
+});
+
+test("an expired weak mailbox candidate waits for fresh speech instead of feeding the greeting to the model", () => {
+  const h = new CallHandling(configured(), trace, true, true, 0);
+  h.observe("Please leave a message.", true, 1000);
+  assert.deepEqual(h.tick(30000), { action: "listen" });
+  assert.equal(h.observe("Hello, who is calling?", true, 31000).action, "conversation");
+});
+
+test("mailbox rejection uses only the offered recording option, once, across a provider reconnect", () => {
+  const h = new CallHandling(configured(), trace, true, true, 0);
+  h.observe("Please record your message after the tone.", true, 0);
+  h.beep(400);
+  h.observe("We didn't get your message because you were not speaking.", true, 1000);
+  h.observe("To disconnect, press one. To record your message, press two.", true, 1200);
+  assert.equal(h.tick(1399).action, "none");
+  assert.deepEqual(h.tick(1400), { action: "retry-recording", digit: "2" });
+  assert.match(h.beginDtmf(1400, "1", true)!, /complete/);
+  assert.equal(h.beginDtmf(1400, "2", true), undefined);
+  assert.equal(h.beep(1500).action, "none");
+  const resumed = new CallHandling(configured(), trace, true, true, 0);
+  resumed.resume(h.checkpoint(), 1600);
+  assert.equal(resumed.observe("To disconnect press one. To record your message press two.", true, 1800).action, "wait");
+  assert.equal(resumed.tick(2200).action, "none");
+  assert.equal(resumed.beep(2600).action, "leave-message");
+  assert.equal(resumed.observe("We didn't get your message.", true, 3000).reason, "voicemail-message-unconfirmed");
+  assert.equal(callOutcome({ status: "completed", endedReason: "voicemail-message-unconfirmed" })?.outcome, "voicemail-message-unconfirmed");
+});
+
+test("mailbox can reopen recording directly and a post-recording menu cannot confirm delivery", () => {
+  const h = new CallHandling(configured(), trace, true, false, 0);
+  h.observe("At the tone, please record your message.", true, 100);
+  h.observe("The voice messaging service has not detected a message. Please start recording your message after the tone.", true, 500);
+  assert.equal(h.beep(800).action, "leave-message");
+  assert.equal(h.observe("To replay your message press one. To send this message now press pound or hang up.", true, 900).reason, "voicemail-message-unconfirmed");
+});
+
+test("screening handoff retries one empty reply with the human's turn and no repeated introduction to the screener", async t => {
+  let attempts = 0;
+  const a = configured();
+  a.startSpeakingPlan.waitSeconds = 4;
+  const callTrace = new CallTrace("CA-screen");
+  const h = harness({ direction: "outbound", agent: a, trace: callTrace }, {
+    model: { async *stream({ messages }) {
+      attempts++;
+      assert.equal(messages.filter(m => m.content === "Hello?").length, 1);
+      assert.ok(messages.some(m => m.role === "system" && m.content.includes("call screener has connected")));
+      if (attempts === 2) yield { type: "text", text: "Hi, this is Alex." };
+    }, complete: async () => "" },
+  });
+  t.after(() => h.session.close());
+  await tick();
+  h.events.onEnd("Please state your name and reason for calling.");
+  await until(() => callTrace.view().events.some(e => e.event === "playback.done"));
+  h.events.onEnd("Please stay on the line.");
+  h.events.onEnd("Hello?");
+  await until(() => attempts === 2);
+  assert.equal(callTrace.view().events.filter(e => e.event === "llm.empty_reply_retry").length, 1);
+  assert.equal(callTrace.view().events.filter(e => e.event === "turn.failed").length, 0);
+});
+
+test("department menus reject an unoffered key without spending a selection and preserve extension entry", () => {
+  const h = new CallHandling(configured(), trace, true, true, 0);
+  h.observe("For billing press two. For sales press five.", true, 100);
+  assert.equal(h.tick(300).action, "menu");
+  assert.match(h.beginDtmf(300, "0")!, /not offered/);
+  assert.equal(h.checkpoint().selections, 0);
+  assert.equal(h.beginDtmf(300, "5"), undefined);
+  h.dtmfCompleted(400);
+  h.observe("Enter your extension followed by pound.", true, 500);
+  assert.equal(h.tick(700).action, "menu");
+  assert.equal(h.beginDtmf(700, "123#"), undefined);
+});
+
+test("a live IVR gets one correction for an unlisted key before any keypad side effect", async t => {
+  for (const corrected of [true, false]) {
+    let decisions = 0;
+    const sent: string[] = [];
+    const callTrace = new CallTrace("CA-menu-correction");
+    const h = harness({ agent: configured(), direction: "outbound", trace: callTrace, tools: [{
+      ...toolSchema.parse({ type: "dtmf", name: "keypad", description: "Reach billing" }), id: "keypad",
+    }] }, {
+      model: { async *stream({ messages }) {
+        if (decisions) assert.ok(messages.at(-1)?.content.includes("not offered"));
+        const keys = ++decisions === 2 && corrected ? "2" : "9";
+        yield { type: "tool-call", call: { id: "choice" + decisions, name: "keypad", arguments: JSON.stringify({ keys }) } };
+      }, complete: async () => "" },
+      executeTool: async (_tool, call) => {
+        sent.push(JSON.parse(call.arguments).keys);
+        return { result: {}, waitForUser: true };
+      },
+    });
+    t.after(() => h.session.close());
+    h.events.onEnd("For sales press one. For billing press two.");
+    await until(() => corrected ? sent.length === 1 : callTrace.view().events.filter(e => e.event === "ivr.selection_blocked").length === 2);
+    assert.deepEqual(sent, corrected ? ["2"] : []);
+    assert.equal(decisions, 2);
+    assert.deepEqual(h.spoken, []);
+    h.session.close();
+  }
+});
+
+test("a mailbox re-record option uses the configured keypad transport and waits for the next beep", async t => {
+  let modelCalls = 0;
+  const keys: string[] = [];
+  const callTrace = new CallTrace("CA-mailbox-retry");
+  const a = configured();
+  a.startSpeakingPlan.waitSeconds = 4;
+  const h = harness({ agent: a, direction: "outbound", trace: callTrace, tools: [{
+    ...toolSchema.parse({ type: "dtmf", name: "keypad", description: "Navigate the menu" }), id: "keypad",
+  }] }, {
+    model: { async *stream() { modelCalls++; }, complete: async () => "" },
+    executeTool: async (_tool, call) => {
+      keys.push(JSON.parse(call.arguments).keys);
+      return { result: { status: "tones-played" }, waitForUser: true };
+    },
+  });
+  t.after(() => h.session.close());
+  h.setAutoMark(false);
+  await tick();
+  h.events.onEnd("Please leave your message for Sam.");
+  h.session.pushAudio(beepAudio().toString("base64"));
+  await until(() => h.sent.some((m: any) => m.event === "mark"));
+  const oldMark = (h.sent.find((m: any) => m.event === "mark") as any).mark.name;
+  h.events.onEnd("We did not get your message. To disconnect press one. To record your message press two.");
+  h.session.handleMark(oldMark);
+  await until(() => keys.length === 1);
+  assert.deepEqual(keys, ["2"]);
+  assert.deepEqual(h.ended, []);
+  h.setAutoMark(true);
+  h.session.pushAudio(beepAudio().toString("base64"));
+  await until(() => h.ended.includes("voicemail"));
+  assert.equal(modelCalls, 0);
+  assert.equal(callTrace.view().events.filter(e => e.event === "voicemail.playback_acknowledged").length, 1);
+});
+
+test("cancelled speculative empty replies cannot retry or speak to a resumed caller", async t => {
+  const callTrace = new CallTrace("CA-empty-resumed");
+  let requests = 0;
+  const h = harness({ agent: configured(), direction: "outbound", trace: callTrace }, {
+    model: { async *stream() {
+      if (++requests === 1) yield { type: "text", text: "How can I help?" };
+    }, complete: async () => "" },
+  });
+  t.after(() => h.session.close());
+  h.events.onEnd("Hello?");
+  await until(() => callTrace.view().events.some(e => e.event === "playback.done"));
+  h.events.onEagerEnd("I need assistance.");
+  await until(() => requests === 2);
+  h.events.onResume();
+  await tick();
+  assert.equal(requests, 2);
+  assert.equal(callTrace.view().events.filter(e => e.event === "llm.empty_reply_retry").length, 0);
+});
+
+test("human response counts endpointing silence toward the configured wait", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const a = configured();
+  a.startSpeakingPlan.waitSeconds = 4;
+  const h = harness({ agent: a, direction: "outbound" });
+  t.after(() => h.session.close());
+  await tick();
+  h.events.onSpeechStart();
+  h.session.pushAudio(tone(600, 20).toString("base64"));
+  now += 4100;
+  h.events.onEnd("Hello?");
+  await until(() => h.sent.some((m: any) => m.event === "mark"));
+});
+
+test("two empty replies to a live greeting use the configured introduction without a tool or a third request", async t => {
+  const a = configured();
+  a.firstMessage = "Hi, this is Jamie from Acme.";
+  let requests = 0;
+  const h = harness({ agent: a, direction: "outbound" }, {
+    model: { async *stream() { requests++; }, complete: async () => "" },
+  });
+  t.after(() => h.session.close());
+  await tick();
+  h.events.onEnd("Hello?");
+  await until(() => h.sent.some((m: any) => m.event === "mark"));
+  assert.equal(requests, 2);
+  assert.deepEqual(h.spoken, [a.firstMessage]);
+});
+
+test("a fixed introduction interrupted before first audio is absent from the conversation history", async t => {
+  const a = configured();
+  a.firstMessageMode = "assistant-speaks-first";
+  a.firstMessage = "This is the opening that was never played.";
+  a.startSpeakingPlan.waitSeconds = 3;
+  let requested = false;
+  const callTrace = new CallTrace("CA-interrupted-opening");
+  const h = harness({ agent: a, direction: "outbound", trace: callTrace }, {
+    model: { async *stream({ messages }) {
+      assert.equal(messages.some(m => m.role === "assistant" && m.content.includes(a.firstMessage)), false);
+      requested = true;
+      yield { type: "text", text: "Hello." };
+    }, complete: async () => "" },
+  });
+  t.after(() => h.session.close());
+  await tick();
+  h.events.onPartial("Hello there.");
+  h.events.onEnd("Hello there.");
+  await until(() => requested);
+  assert.equal(callTrace.view().transcript.some(row => row.role === "agent" && row.text.includes(a.firstMessage)), false);
 });

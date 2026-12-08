@@ -342,9 +342,10 @@ export class SpeechOutput {
     signal: AbortSignal,
     waitMs = 0,
     cache = false,
+    onInterrupted?: (stream: SpeechStream) => void,
   ): Promise<void> {
     if (!text.trim() || signal.aborted) return;
-    const stream = this.open(signal, {
+    let stream = this.open(signal, {
       floorMs: waitMs,
       cacheKey: cache ? this.cacheKey(text) : undefined,
       prepared:
@@ -364,13 +365,15 @@ export class SpeechOutput {
         !stream.firstAudioAt
       ) {
         this.init.trace.log("opening.preparation_fallback");
-        const retry = this.open(signal, {
+        stream = this.open(signal, {
           floorMs: waitMs,
           cacheKey: this.cacheKey(text),
         });
-        retry.write(text);
-        await retry.finish();
+        stream.write(text);
+        await stream.finish();
       } else throw error;
+    } finally {
+      if (signal.aborted) onInterrupted?.(stream);
     }
   }
 

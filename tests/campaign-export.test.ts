@@ -114,6 +114,9 @@ test("assessments cite observations without assuming remote playback or keypad a
   const vm = run(["voicemail.confirmed", "voicemail.message_requested", "tts.completed", "voicemail.message_interrupted"]);
   assert.equal(vm.assessment, "suspected issue requiring review");
   assert.deepEqual(vm.findings[0].evidence.map(e => e.id), ["ev-1", "ev-3"]);
+  const missing = run(["playback.acknowledged", "voicemail.remote_message_missing"]);
+  assert.equal(missing.assessment, "suspected issue requiring review");
+  assert.deepEqual(missing.findings[0].evidence.map(e => e.id), ["ev-1"]);
   const dtmf = run(["dtmf.requested", "dtmf.provider_accepted", "playback.acknowledged"]);
   assert.equal(dtmf.assessment, "insufficient evidence");
   assert.equal(dtmf.findings[0].audioReview, true);

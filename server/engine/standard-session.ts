@@ -18,7 +18,7 @@ import { TurnGate } from "../speech/gate";
 import { SpeechSegmenter } from "../speech/segmenter";
 import { delay, normalizePhrase, shouldInterrupt } from "../speech/timing";
 import { continuationHoldMs } from "./turn-policy";
-import { CallHandling, type HandlingResult } from "../calls/detection";
+import { CallHandling, UNLISTED_MENU_KEY, type HandlingResult } from "../calls/detection";
 import { BeepDetector } from "../calls/beep";
 import { RingbackDetector } from "../calls/ringback";
 import { errorDetail } from "../observability/diagnostics";
@@ -105,6 +105,7 @@ export class StandardSession implements ConversationSession {
       voiceId: init.agent.voiceId,
       model: init.agent.model,
       firstMessageMode: init.agent.firstMessageMode,
+      startSpeakingWaitMs: init.agent.startSpeakingPlan.waitSeconds * 1000,
       purpose: init.purpose ?? "conversation",
       direction: init.direction ?? "unknown",
       inputFormat: init.inputAudioFormat?.encoding ?? "mulaw",
@@ -185,7 +186,7 @@ export class StandardSession implements ConversationSession {
             const last = this.lastTurnVoiceAt;
             this.lastTurnVoiceAt = undefined;
             init.trace.log("stt.final", { characters: text.length, ...(last ? { lastVoicedFrameToFinalMs: Date.now() - last } : {}) });
-            this.accept(text);
+            this.accept(text, !init.purpose || init.purpose === "conversation" ? last ?? Date.now() : undefined);
           },
           onError: (error) => {
             if (this.dtmfHandoff || this.closed) return;
@@ -390,13 +391,18 @@ export class StandardSession implements ConversationSession {
     this.init.trace.log("turn.continued");
   }
 
-  private accept(transcript: string): void {
+  private accept(transcript: string, lastVoicedAt?: number): void {
     const text = transcript.trim();
     if (!text || this.closed || this.ending || this.dtmfHandoff) return;
     this.ringback.reset();
     const wasAutomated = this.handling.automated;
+    const wasScreening = this.handling.state.startsWith("screening");
     const decision = this.handling.observe(text, true);
     if (wasAutomated && decision.action === "conversation") this.interrupt("human-confirmed");
+    if (wasScreening && decision.action === "conversation") {
+      this.history.push({ role: "system", content: "The call screener has connected a person. The previous introduction was addressed to the automated screener. The person picking up may not have heard it." });
+      this.init.trace.log("screening.human_pickup");
+    }
     if (decision.action !== "conversation") {
       this.init.trace.say("caller", text);
       this.handleDecision(decision, text);
@@ -425,17 +431,17 @@ export class StandardSession implements ConversationSession {
           this.pendingHold = undefined;
           this.waitingForScreener = false;
           this.menuPending = false;
-          this.commit(merged);
+          this.commit(merged, true, lastVoicedAt);
         }, hold),
       };
       return;
     }
     this.waitingForScreener = false;
     this.menuPending = false;
-    this.commit(merged);
+    this.commit(merged, true, lastVoicedAt);
   }
 
-  private commit(text: string, logTranscript = true): void {
+  private commit(text: string, logTranscript = true, lastVoicedAt?: number): void {
     if (this.closed || this.ending) return;
     const speculation = this.speculation;
     if (
@@ -448,7 +454,7 @@ export class StandardSession implements ConversationSession {
       this.init.trace.say("caller", text);
       this.history.push({ role: "user", content: text });
       this.init.trace.log("speculation.adopted");
-      speculation.gate.commit();
+      speculation.gate.commit(lastVoicedAt);
       return;
     }
     if (speculation) this.cancelSpeculation();
@@ -457,7 +463,7 @@ export class StandardSession implements ConversationSession {
       this.history.push({ role: "user", content: text });
       if (Date.now() < this.backoffUntil)
         await delay(this.backoffUntil - Date.now(), signal);
-      await this.respond(signal);
+      await this.respond(signal, { gate: TurnGate.open(lastVoicedAt) });
     });
   }
 
@@ -468,6 +474,10 @@ export class StandardSession implements ConversationSession {
     if (this.closed || this.ending || this.dtmfHandoff || decision.action === "none") return;
     if (this.handling.screeningEncountered)
       this.deps.onScreening?.(this.init.callSid);
+    if (decision.action === "listen") {
+      this.armIdle(false);
+      return;
+    }
     if (decision.action === "hangup") {
       this.interrupt("call-ending");
       void this.end(decision.reason ?? "answer-detection-ended");
@@ -487,7 +497,7 @@ export class StandardSession implements ConversationSession {
       this.menuPending = false;
       this.run(async (signal) => {
         if (text) this.history.push({ role: "user", content: text });
-        await this.speak(this.init.agent.callScreening.response, signal, true);
+        await this.speak(this.init.agent.callScreening.response, signal, true, 0);
       }, true);
     } else if (decision.action === "leave-message") {
       this.menuPending = false;
@@ -495,6 +505,16 @@ export class StandardSession implements ConversationSession {
         await this.voicemailMessage(signal);
         signal.throwIfAborted();
         await this.end("voicemail");
+      });
+    } else if (decision.action === "retry-recording" && decision.digit) {
+      const keypad = this.init.tools?.find(tool => tool.type === "dtmf");
+      if (!keypad) return;
+      const digit = decision.digit;
+      this.menuPending = true;
+      this.run(async signal => {
+        const call = { id: randomUUID(), name: keypad.name, arguments: JSON.stringify({ keys: digit }) };
+        this.history.push({ role: "assistant", content: "", toolCalls: [call] });
+        await this.execute(call, signal, false, keypad.id, digit);
       });
     } else if (decision.action === "menu") {
       this.menuPending = true;
@@ -575,7 +595,7 @@ export class StandardSession implements ConversationSession {
     const message = this.init.agent.voicemailDetection.message;
     this.init.trace.log("voicemail.message_requested", { characters: message.length });
     try {
-      await this.speak(message, signal, true);
+      await this.speak(message, signal, true, 0);
       signal.throwIfAborted();
       if (message.trim()) this.init.trace.log("voicemail.playback_acknowledged");
     } catch (error) {
@@ -588,31 +608,16 @@ export class StandardSession implements ConversationSession {
     text: string,
     signal: AbortSignal,
     cache = false,
+    waitMs = this.init.agent.startSpeakingPlan.waitSeconds * 1000,
   ): Promise<void> {
     if (!text.trim()) return;
     signal.throwIfAborted();
     const began = Date.now();
-    try {
-      await this.output.speak(
-        text,
-        signal,
-        this.init.agent.startSpeakingPlan.waitSeconds * 1000,
-        cache,
-      );
-      signal.throwIfAborted();
-      this.history.push({ role: "assistant", content: text });
-      this.init.trace.say("agent", text);
-      this.init.trace.log("playback.done", { ms: Date.now() - began });
-    } catch (e) {
-      if (signal.aborted) {
-        this.history.push({
-          role: "assistant",
-          content: `${text} [interrupted; the caller may not have heard the full message]`,
-        });
-        this.init.trace.say("agent", `${text} [interrupted]`);
-      }
-      throw e;
-    }
+    await this.output.speak(text, signal, waitMs, cache, stream => this.recordInterrupted(stream));
+    signal.throwIfAborted();
+    this.history.push({ role: "assistant", content: text });
+    this.init.trace.say("agent", text);
+    this.init.trace.log("playback.done", { ms: Date.now() - began });
   }
 
   private markFirstAudio(at: number): void {
@@ -652,7 +657,7 @@ export class StandardSession implements ConversationSession {
     if (!heard) return;
     this.history.push({
       role: "assistant",
-      content: `${heard} [interrupted; the caller heard only this much]`,
+      content: `${heard} [interrupted; estimated partial playback]`,
     });
     this.init.trace.say("agent", `${heard} [interrupted]`);
   }
@@ -679,7 +684,12 @@ export class StandardSession implements ConversationSession {
     } = {},
   ): Promise<void> {
     const { opening, draft, gate: turnGate } = options;
-    const allowTools = options.allowTools ?? true;
+    const phoneConversation = !this.init.purpose || this.init.purpose === "conversation";
+    const unconfirmedAnswer = phoneConversation && this.init.direction === "outbound" && this.handling.state === "unknown";
+    const allowTools = (options.allowTools ?? true) && !unconfirmedAnswer;
+    const replyGate = turnGate ?? TurnGate.open();
+    let retryingEmptyReply = false;
+    let reconsideredMenu = false;
     const { agent } = this.init;
 
     const tools = this.init.tools ?? [];
@@ -691,9 +701,9 @@ export class StandardSession implements ConversationSession {
     for (let round = 0; round < 6; round++) {
       signal.throwIfAborted();
       this.trimHistory();
-      const gate = round === 0 && turnGate ? turnGate : TurnGate.open();
+      const gate = round === 0 || phoneConversation ? replyGate : TurnGate.open();
 
-      const hasDtmf = tools.some((t) => t.type === "dtmf");
+      const hasDtmf = allowTools && tools.some((t) => t.type === "dtmf");
       const ivrTurn =
         allowTools && hasDtmf && this.handling.state.startsWith("ivr");
       const ivrRule = hasDtmf
@@ -781,6 +791,23 @@ export class StandardSession implements ConversationSession {
           toolCalls: calls.length,
         });
         if (!calls.length) {
+          if (!text.trim() && round === 0 && !opening && this.handling.state === "human" && phoneConversation) {
+            stream.dispose();
+            await gate.until(signal);
+            signal.throwIfAborted();
+            this.init.trace.log("llm.empty_reply_retry", { requestId, state: this.handling.state });
+            retryingEmptyReply = true;
+            continue;
+          }
+          if (!text.trim() && retryingEmptyReply && round === 1 && this.handling.state === "human") {
+            const last = this.history.at(-1);
+            const greeting = last?.role === "user" && /^(?:hello|hi|hey)[?.! ]*$/i.test(last.content);
+            const intro = this.handling.screeningEncountered ? agent.callScreening.response : agent.firstMessage;
+            this.init.trace.log("llm.empty_reply_recovery", { requestId, usedIntroduction: !!(greeting && intro) });
+            stream.dispose();
+            await this.speak((greeting && intro) || "I'm here. Could you say that another way?", signal, false, 0);
+            return;
+          }
           if (!text.trim())
             throw new Error("OpenAI returned no speech text or tool calls.");
           if (ivrTurn) {
@@ -813,7 +840,7 @@ export class StandardSession implements ConversationSession {
         }
 
         if (!allowTools)
-          throw new Error("Tools cannot execute during the opening.");
+          throw new Error(unconfirmedAnswer && !opening ? "Tools require a confirmed answer or menu." : "Tools cannot execute during the opening.");
         toolRound = true;
         await gate.until(signal);
         this.history.push({
@@ -834,7 +861,7 @@ export class StandardSession implements ConversationSession {
         const [call] = calls;
         const concurrent =
           tools.find((t) => t.name === call.name)?.type === "function";
-        let outcome: { terminal?: boolean; waitForUser?: boolean };
+        let outcome: { terminal?: boolean; waitForUser?: boolean; unlistedKey?: boolean };
         if (concurrent) {
           const [, result] = await Promise.all([
             this.finishSpeech(stream, signal, false),
@@ -844,6 +871,10 @@ export class StandardSession implements ConversationSession {
         } else {
           await this.finishSpeech(stream, signal, false);
           outcome = await this.execute(call, signal);
+        }
+        if (ivrTurn && outcome.unlistedKey && !reconsideredMenu) {
+          reconsideredMenu = true;
+          continue;
         }
         if (outcome.terminal || outcome.waitForUser) return;
       } catch (error) {
@@ -874,7 +905,8 @@ export class StandardSession implements ConversationSession {
     signal: AbortSignal,
     announced = false,
     explicitId?: string,
-  ): Promise<{ terminal?: boolean; waitForUser?: boolean }> {
+    recordDigit?: string,
+  ): Promise<{ terminal?: boolean; waitForUser?: boolean; unlistedKey?: boolean }> {
     const tool = (this.init.tools ?? []).find((t) =>
       explicitId ? t.id === explicitId : t.name === call.name,
     );
@@ -883,6 +915,8 @@ export class StandardSession implements ConversationSession {
       signal.throwIfAborted();
       if (!tool || !this.deps.executeTool)
         throw new Error("Tool is not attached to this assistant.");
+      if (this.handling.automated && !(tool.type === "dtmf" && (this.handling.state === "ivr" || recordDigit)))
+        throw new Error("This tool cannot run during an automated greeting or recording.");
       if (tool.type === "dtmf" && !this.executed.has(call.id)) {
         const args = JSON.parse(call.arguments);
         if (
@@ -899,7 +933,7 @@ export class StandardSession implements ConversationSession {
           selection: args.keys.length === 1 ? args.keys : "[redacted sequence]",
           state: this.handling.state,
         });
-        const denied = this.handling.beginDtmf();
+        const denied = this.handling.beginDtmf(Date.now(), args.keys, !!recordDigit);
         if (denied) {
           this.init.trace.log("ivr.selection_blocked", { reason: denied });
           if (denied === "IVR selection limit reached.")
@@ -909,7 +943,7 @@ export class StandardSession implements ConversationSession {
             toolCallId: call.id,
             content: JSON.stringify({ error: denied }),
           });
-          return { waitForUser: true };
+          return { waitForUser: true, unlistedKey: denied === UNLISTED_MENU_KEY };
         }
         this.menuPending = false;
         this.init.trace.log("dtmf.sending", {

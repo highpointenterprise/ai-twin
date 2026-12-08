@@ -5,9 +5,9 @@ export class TurnGate {
     this.resolveCommit = resolve;
   });
 
-  static open(): TurnGate {
+  static open(at = Date.now()): TurnGate {
     const gate = new TurnGate();
-    gate.commit();
+    gate.commit(at);
     return gate;
   }
 

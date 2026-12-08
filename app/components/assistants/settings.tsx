@@ -218,8 +218,10 @@ export function AssistantSettings({
           <fieldset>
             <legend>Start speaking plan</legend>
             <p className="hint">
-              Smart endpointing is supplied by Deepgram Flux. This adds a pause
-              before the first audio packet of a response.
+              Set to 0 for the fastest reply. For human turns, the wait starts
+              at the last detected speech and overlaps transcription and response
+              generation. Screening replies and voicemail playback start as soon
+              as their prompt is ready.
             </p>
             {number(
               "Wait before speaking (seconds)",

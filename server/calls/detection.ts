@@ -9,9 +9,11 @@ export type HandlingState =
 export type HandlingAction =
   | "none"
   | "conversation"
+  | "listen"
   | "wait"
   | "screen"
   | "menu"
+  | "retry-recording"
   | "leave-message"
   | "hangup";
 export interface Decision {
@@ -23,6 +25,7 @@ export interface HandlingResult {
   action: HandlingAction;
   reason?: string;
   text?: string;
+  digit?: string;
 }
 export interface DtmfCheckpoint {
   started: number;
@@ -31,13 +34,14 @@ export interface DtmfCheckpoint {
   lastMenu: string;
   screeningEncountered: boolean;
   replies: number;
+  mailboxRetry?: true;
 }
 const menuFingerprint = (text: string) => createHash("sha256")
   .update(text.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim())
   .digest("hex");
 
 const menuCue =
-  /\b(?:press|dial|enter|select)\s+(?:\d|zero|one|two|three|four|five|six|seven|eight|nine|pound|star|hash|your (?:extension|account|pin))\b/gi;
+  /\b(?:press|dial|enter|select)\s+(?:the )?(\d+|zero|one|two|three|four|five|six|seven|eight|nine|pound|star|hash|[#*]|your (?:extension|account|pin))(?=\W|$)/gi;
 const screenCue =
   /(?:state|say|tell|record|provide|leave).{0,40}(?:your name|name and).{0,65}(?:reason|purpose|why|after (?:the )?(?:tone|beep))|(?:call screening|screening (?:this|the|your) call)|(?:name and (?:the )?reason)|(?:if you tell me).{0,50}(?:name|calling)/i;
 const holdCue =
@@ -47,6 +51,34 @@ const humanCue =
   /^(?:(?:well|yes|okay)[,.! ]+)?(?:hello|hi|hey|yes\??$|how (?:can|may) I help|who(?:'s| is) (?:this|calling)|what.{0,15}calling|(?:this is |it's |it is )?[\p{L} '-]{1,35} speaking\b|I (?:need|want|can|am|was|would|don't|do not)|can (?:you|I)|sorry|thanks|thank you for (?:waiting|holding))/iu;
 const recordingInvitation = /\b(?:leave|record) (?:me |us |your |a |an |the )?(?:short |brief |voice |additional )?message\b/i;
 const optionalMailboxMenu = /\b(?:more options|call\s?back number|(?:review|re-?record|delete|send|save) (?:your |the |this )?message|(?:finished|done) recording)\b/i;
+const mailboxUnavailable = /\b(?:voice\s?mail(?:box)?|mailbox)(?:\s+that)?\s+(?:(?:is|is currently|is temporarily|is now)\s+(?:full|(?:not |un)available)|(?:isn't|is not|hasn't been|has not (?:yet )?been)\s+set up|cannot accept|can't accept)\b/i;
+const missingRecording = /\b(?:we (?:didn't|did not) (?:get|receive) your message|(?:voice messaging (?:system|service)|we) (?:has|have) not (?:received|detected) a message)\b/i;
+const postRecordingMenu = /\b(?:to (?:replay|review|re-?record|delete|send) (?:this |your |the )?message|to send,? (?:simply )?hang up)\b/i;
+const contactDetails = /\b(?:please |kindly )?leave (?:(?:me|us) )?your name\b.{0,50}\b(?:number|phone|contact details)\b/i;
+const returnCall = /\b(?:call you back|(?:return|get back to) (?:your|the) call|get back to you)\b/i;
+const digitWords = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+export const UNLISTED_MENU_KEY = "The requested key was not offered in this menu.";
+function keypadValue(word: string): string {
+  const digit = digitWords.indexOf(word.toLowerCase());
+  if (digit >= 0) return String(digit);
+  if (/^(?:hash|pound)$/i.test(word)) return "#";
+  return /^star$/i.test(word) ? "*" : word;
+}
+
+// Only enforce an enumerated menu when all its numeric cues are explicit choices.
+function contradictsMenu(text: string, keys: string): boolean {
+  const choices = Array.from(text.matchAll(menuCue), match => keypadValue(match[1]));
+  if (!choices.length || choices.includes(keys.replace(/[wW]/g, ""))) return false;
+  const remainder = text.replace(menuCue, " ");
+  if (/\b(?:extension|account|code|pin|number|password|digits?|followed by)\b/i.test(text) ||
+      /\d|[#*]|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|star|hash|pound)\b/i.test(remainder)) return false;
+  return true;
+}
+
+function offeredRecordDigit(text: string): string | undefined {
+  const digit = /\bto record (?:a |your )?message[, ]+press (\d|zero|one|two|three|four|five|six|seven|eight|nine)\b(?![ -]+(?:\d|zero|one|two|three|four|five|six|seven|eight|nine)\b)/i.exec(text)?.[1].toLowerCase();
+  return digit && keypadValue(digit);
+}
 
 function directRecordingGreeting(value: string): boolean {
   if (/^(?:can|could|would|did) you\b|\b(?:said|says|heard|mentioned|discuss|talk about).{0,80}(?:voicemail|leave|record|message|tone|beep)/i.test(value)) return false;
@@ -58,11 +90,11 @@ function directRecordingGreeting(value: string): boolean {
 }
 
 export function classifyAnswer(text: string, screening = false): Decision {
-  const value = text.slice(-4000).trim();
+  const value = text.slice(-4000).trim().replace(/’/g, "'");
   if (!value) return { kind: "unknown", confidence: 0, evidence: "empty" };
   const menus = value.match(menuCue)?.length ?? 0;
   const quotedAnnouncement = /\b(?:said|says|heard|mentioned|discuss|talk about)\b/i.test(value);
-  if (!quotedAnnouncement && /\b(?:voice\s?mail(?:box)?|mailbox).{0,45}(?:full|not (?:yet )?(?:been )?set up|not available|cannot accept|can't accept)\b/i.test(value))
+  if (!quotedAnnouncement && mailboxUnavailable.test(value))
     return { kind: "voicemail", confidence: 0.99, evidence: "mailbox-unavailable" };
   if (screening && /^(?:thanks|thank you)(?:[,! .]+[\p{L}'-]+){0,3}[.! ]*$/iu.test(value))
     return { kind: "unknown", confidence: 0.9, evidence: "screening-acknowledgement" };
@@ -79,6 +111,8 @@ export function classifyAnswer(text: string, screening = false): Decision {
     };
   if (directRecordingGreeting(value))
     return { kind: "voicemail", confidence: 0.98, evidence: "recording-invitation-before-optional-menu" };
+  if (!quotedAnnouncement && !menus && !/^(?:can|could|would|did) you\b/i.test(value) && contactDetails.test(value))
+    return { kind: "voicemail", confidence: returnCall.test(value) ? 0.98 : 0.78, evidence: "contact-details-invitation" };
   if (menus && !/^(?:can|could|would) you\b/i.test(value))
     return {
       kind: "ivr",
@@ -170,6 +204,8 @@ export class CallHandling {
   private lastDecision = "";
   private lastSelectionMenu = "";
   private awaitingDtmfResponse = false;
+  private mailboxRetry?: "awaiting-prompt" | "awaiting-beep" | "playing";
+  private recordDigit?: string;
 
   constructor(
     private readonly agent: AgentConfig,
@@ -189,6 +225,7 @@ export class CallHandling {
       started: this.started, selections: this.selections, menus: [...this.menus],
       lastMenu: this.lastSelectionMenu, screeningEncountered: this.screeningEncountered,
       replies: this.replies,
+      ...(this.mailboxRetry === "awaiting-beep" ? { mailboxRetry: true as const } : {}),
     };
   }
   resume(checkpoint: DtmfCheckpoint, now = Date.now()): void {
@@ -198,9 +235,10 @@ export class CallHandling {
     this.screeningEncountered = checkpoint.screeningEncountered;
     for (const [key, count] of checkpoint.menus) this.menus.set(key, count);
     this.lastSelectionMenu = checkpoint.lastMenu;
-    this.awaitingDtmfResponse = true;
+    this.awaitingDtmfResponse = !checkpoint.mailboxRetry;
     this.initialResolved = true;
-    this.state = "ivr-wait";
+    this.state = checkpoint.mailboxRetry ? "voicemail" : "ivr-wait";
+    if (checkpoint.mailboxRetry) this.mailboxRetry = "awaiting-beep";
     this.stateSince = now;
     this.trace.log("ivr.resumed", { selections: this.selections, rememberedMenus: this.menus.size });
   }
@@ -264,6 +302,7 @@ export class CallHandling {
     if (voiced) this.lastVoiceAt = now;
   }
   beep(now = Date.now()): HandlingResult {
+    if ((this.dtmfInFlight && this.mailboxRetry) || this.state === "ended") return { action: "none" };
     this.lastBeepAt = now;
     if (this.state !== "voicemail" && now - this.voicemailCandidateAt <= 10000 &&
       this.agent.voicemailDetection.confidenceThreshold <= 0.99) {
@@ -272,6 +311,10 @@ export class CallHandling {
       if (this.agent.voicemailDetection.action === "hangup") return this.finish("voicemail", now);
     }
     if (this.state !== "voicemail") return { action: "none" };
+    if (this.mailboxRetry === "awaiting-prompt") return { action: "none" };
+    this.initialResolved = true;
+    this.lastUnknown = "";
+    if (this.mailboxRetry) this.mailboxRetry = "playing";
     this.transition(
       "voicemail-speaking",
       {
@@ -282,6 +325,37 @@ export class CallHandling {
       now,
     );
     return { action: "leave-message" };
+  }
+  private observeMailbox(text: string, final: boolean, decision: Decision, now: number): HandlingResult | undefined {
+    const rejected = missingRecording.test(text.replace(/’/g, "'"));
+    if (final && (rejected || this.mailboxRetry === "awaiting-prompt")) {
+      if (rejected) {
+        this.trace.log("voicemail.remote_message_missing", { state: this.state });
+        if (this.mailboxRetry === "playing") return this.finish("voicemail-message-unconfirmed", now);
+        if (!this.mailboxRetry) {
+          this.mailboxRetry = "awaiting-prompt";
+          this.stateSince = now;
+          this.lastBeepAt = -Infinity;
+          this.transition("voicemail", { kind: "voicemail", confidence: 0.99, evidence: "remote-reported-no-message" }, now);
+        }
+      }
+      if (this.mailboxRetry === "awaiting-prompt") {
+        this.recordDigit = offeredRecordDigit(text);
+        if (this.recordDigit) this.menuFinalAt = now;
+        else if (!text.match(menuCue) && (directRecordingGreeting(text) ||
+          /\b(?:start|begin) recording your message after the (?:tone|beep)\b/i.test(text))) this.mailboxRetry = "awaiting-beep";
+      }
+      if (rejected || this.recordDigit) return { action: "wait" };
+    }
+    const departmentMenu = /\b(?:sales|billing|support|appointments|operator|representative|reception|departments?)\b/i.test(text);
+    if (decision.kind === "ivr" && (!final || !departmentMenu || optionalMailboxMenu.test(text))) {
+      if (final && postRecordingMenu.test(text) && !directRecordingGreeting(text))
+        return this.finish("voicemail-message-unconfirmed", now);
+      this.trace.log("voicemail.optional_menu_ignored", { final, state: this.state, reason: "follow-configured-voicemail-action" });
+      return { action: this.state === "voicemail-speaking" ? "none" : "wait" };
+    }
+    if (optionalMailboxMenu.test(text) || /^(?:thank you|thanks|goodbye)[.! ]*$/i.test(text))
+      return { action: this.state === "voicemail-speaking" ? "none" : "wait" };
   }
   observe(text: string, final: boolean, now = Date.now()): HandlingResult {
     if (!text.trim()) return { action: "none" };
@@ -300,12 +374,9 @@ export class CallHandling {
       return final ? this.finish("voicemail-unavailable", now) : { action: "wait" };
     if (decision.evidence === "screening-acknowledgement") return { action: "wait" };
     if (final && decision.evidence === "transfer-announcement") this.voicemailCandidateAt = -Infinity;
-    if (
-      (this.state === "voicemail" || this.state === "voicemail-speaking") &&
-      decision.kind === "ivr" && optionalMailboxMenu.test(text)
-    ) {
-      this.trace.log("voicemail.optional_menu_ignored", { final, state: this.state, reason: "follow-configured-voicemail-action" });
-      return { action: this.state === "voicemail-speaking" ? "none" : "wait" };
+    if (this.state === "voicemail" || this.state === "voicemail-speaking") {
+      const action = this.observeMailbox(text, final, decision, now);
+      if (action) return action;
     }
     if (
       this.state === "ivr" &&
@@ -329,6 +400,7 @@ export class CallHandling {
     if (decision.kind === "voicemail" && this.outbound && this.agent.voicemailDetection.enabled &&
       (this.state === "unknown" || this.connecting || this.state.startsWith("ivr"))) {
       this.voicemailCandidateAt = now;
+      if (now - this.lastBeepAt < 1500) return this.beep(now);
     }
     if (
       this.outbound && !this.dtmfInFlight && !this.state.startsWith("screening") &&
@@ -356,6 +428,8 @@ export class CallHandling {
       decision.confidence >= this.agent.callHandling.ivrConfidenceThreshold
     ) {
       this.initialResolved = true;
+      this.mailboxRetry = undefined;
+      this.recordDigit = undefined;
       this.menuText = text;
       if (final) this.menuPrefix = text;
       this.transition("ivr", decision, now);
@@ -382,6 +456,8 @@ export class CallHandling {
           action: this.state === "voicemail-speaking" ? "none" : "wait",
         };
       this.initialResolved = true;
+      this.mailboxRetry = undefined;
+      this.recordDigit = undefined;
       if (this.awaitingDtmfResponse) {
         this.trace.log("dtmf.remote_response", { observation: "human-greeting", remoteRecognition: "inferred-from-speech" });
         this.awaitingDtmfResponse = false;
@@ -409,6 +485,11 @@ export class CallHandling {
   tick(now = Date.now()): HandlingResult {
     if (!this.enabled) return { action: "none" };
     if (now - this.voicemailCandidateAt > 10000) this.voicemailCandidateAt = -Infinity;
+    if (this.state === "voicemail" && this.mailboxRetry === "awaiting-prompt" && this.hasDtmf && this.recordDigit &&
+      this.menuFinalAt !== undefined && !this.speaking && now - Math.max(this.menuFinalAt, this.lastVoiceAt) >= this.agent.callHandling.menuSilenceMs) {
+      this.menuFinalAt = undefined;
+      return { action: "retry-recording", digit: this.recordDigit };
+    }
     if (
       this.hasDtmf &&
       this.state === "ivr" &&
@@ -430,11 +511,12 @@ export class CallHandling {
       return { action: "menu", text: this.menuText };
     }
     if (
-      this.state === "voicemail" &&
+      this.state === "voicemail" && !(this.dtmfInFlight && this.mailboxRetry) &&
       now - this.stateSince >=
         this.agent.voicemailDetection.beepWaitSeconds * 1000
     ) {
       if (this.deferForGreeting(this.stateSince + this.agent.voicemailDetection.beepWaitSeconds * 1000, "voicemail-beep-timeout", now)) return { action: "none" };
+      if (this.mailboxRetry) return this.finish("voicemail-message-unconfirmed", now);
       if (
         this.agent.voicemailDetection.beepTimeoutAction === "leave-message" &&
         !this.speaking &&
@@ -477,7 +559,7 @@ export class CallHandling {
       return this.finish("ivr-timeout", now);
     if (
       this.outbound &&
-      !this.initialResolved &&
+      this.state === "unknown" && !this.initialResolved &&
       now - this.started >=
         this.agent.voicemailDetection.detectionTimeoutSeconds * 1000
     ) {
@@ -489,22 +571,30 @@ export class CallHandling {
         return this.finish("answer-detection-ended", now);
       const text = this.lastUnknown;
       this.lastUnknown = "";
+      const candidate = text ? classifyAnswer(text).kind : "unknown";
+      const awaitingFreshSpeech = candidate === "voicemail" || candidate === "ivr" || candidate === "screening";
       this.trace.log("call.detection_fallback", {
         action: "continue",
+        awaitingFreshSpeech,
         elapsedMs: now - this.started,
       });
+      if (awaitingFreshSpeech) return { action: "listen" };
       return text ? { action: "conversation", text } : { action: "none" };
     }
     return { action: "none" };
   }
-  beginDtmf(now = Date.now()): string | undefined {
+  beginDtmf(now = Date.now(), keys?: string, retryRecording = false): string | undefined {
     if (this.dtmfInFlight) return "A keypad operation is already in progress.";
+    const mailboxKey = this.state === "voicemail" && this.mailboxRetry === "awaiting-prompt" &&
+      retryRecording && !!keys && this.recordDigit === keys;
     if (
-      this.state !== "ivr" ||
+      (retryRecording ? !mailboxKey : this.state !== "ivr") ||
       this.speaking ||
       now - this.lastVoiceAt < this.agent.callHandling.menuSilenceMs
     )
       return "Wait for a complete, quiet phone menu before sending keypad tones.";
+    if (!mailboxKey && keys && contradictsMenu(this.menuText, keys))
+      return UNLISTED_MENU_KEY;
     const key = menuFingerprint(this.menuText);
     const repeats = this.menus.get(key) ?? 0;
     if (
@@ -515,6 +605,13 @@ export class CallHandling {
     this.menuPrefix = "";
     this.dtmfInFlight = true;
     this.selections++;
+    if (mailboxKey) {
+      this.mailboxRetry = "awaiting-beep";
+      this.stateSince = now;
+      this.recordDigit = undefined;
+      this.trace.log("voicemail.record_option_requested", { selection: keys!, remoteRecognition: "unconfirmed" });
+      return;
+    }
     this.menus.set(key, repeats + 1);
     this.lastSelectionMenu = key;
     this.awaitingDtmfResponse = true;
