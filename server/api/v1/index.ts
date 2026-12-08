@@ -1,3 +1,5 @@
+import { Campaigns } from "../../diagnostics/campaigns";
+import { diagnosticRoutes } from "../../diagnostics/routes";
 import { simpleCallRoutes } from "./routes/create-call";
 import type Redis from "ioredis";
 import type { Db } from "mongodb";
@@ -117,7 +119,9 @@ export const createApiV1 = async (deps: ApiV1Dependencies): Promise<ApiV1> => {
     defaultFrom: env.TWILIO_PHONE_NUMBER,
     accountSid,
   });
+  const campaigns = new Campaigns(deps.db, orgId);
   const router = createApiRouter({
+    campaigns, diagnostics: diagnosticRoutes(campaigns, deps.db, deps.calls, deps.objects),
     keys,
     callState: deps.callState,
     assistants,
@@ -132,7 +136,7 @@ export const createApiV1 = async (deps: ApiV1Dependencies): Promise<ApiV1> => {
   return {
     router,
     calls,
-    sessionCallRouter: simpleCallRoutes(calls),
+    sessionCallRouter: simpleCallRoutes(calls, campaigns),
     dispatcher,
     keys,
     mount: (app) => {

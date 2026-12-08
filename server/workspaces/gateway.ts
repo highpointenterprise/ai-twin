@@ -53,7 +53,7 @@ export function createWorkspaceGateway(auth: AuthStore, secret: string, pool: Wo
   publicApp.get("/live", (_req, res) => res.json({ status: "ok" }));
   publicApp.get(["/health", "/api/health"], healthHandler(checkHealth ?? (async () => ({ ...health(), status: "ok", checks: {} }))));
   if (operations) publicApp.use("/internal/deployment", operations);
-  const apiPaths = ["/create-call", "/call", "/assistant", "/phone-number", "/v2/phone-number", "/tool"];
+  const apiPaths = ["/campaign", "/create-call", "/call", "/assistant", "/phone-number", "/v2/phone-number", "/tool"];
   publicApp.use(apiPaths, requestContext, asyncRoute(async (req, res) => {
     const token = bearerToken(req.get("authorization"));
     const owner = token ? await directory?.owner(token) : undefined;

@@ -16,7 +16,8 @@
     "start:api": "DOTENV_CONFIG_PATH=server/.env node server/dist/index.js",
     "test:auth": "tsx --test tests/auth.test.ts",
     "test:auth:browser": "tsx --test tests/browser/auth.test.ts",
-    "lint": "eslint app components features lib/navigation.ts lib/security-headers.mjs middleware.ts next.config.mjs"
+    "lint": "eslint app components features lib/navigation.ts lib/security-headers.mjs middleware.ts next.config.mjs",
+    "diagnostics:export": "tsx scripts/diagnostics-export.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1169.0",

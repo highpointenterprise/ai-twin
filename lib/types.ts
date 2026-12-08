@@ -139,7 +139,13 @@ export interface VoiceOption {
   name: string;
 }
 
-export interface TranscriptLine {
+interface TracePosition {
+  producerId?: string;
+  sequence?: number;
+  droppedWrites?: number;
+  revision?: string;
+}
+export interface TranscriptLine extends TracePosition {
   id?: string;
   at: number;
   role: "caller" | "agent";
@@ -147,7 +153,7 @@ export interface TranscriptLine {
   latencyMs?: number;
 }
 
-export interface TraceEvent {
+export interface TraceEvent extends TracePosition {
   id?: string;
   at: number;
   event: string;

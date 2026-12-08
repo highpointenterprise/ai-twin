@@ -1,3 +1,4 @@
+import { memberId, type Submission } from "../../../diagnostics/campaigns";
 import { buildBrief } from "../../../engine/prompt";
 import { callRequestSchema } from "../../../core/schemas";
 import { createCallSchema, idempotencyKeySchema } from "../schemas/call";
@@ -97,7 +98,7 @@ export class CallService {
     if (readiness.state === "misconfigured") throw new ApiError(503, `Live calling is not configured: ${readiness.message}`);
   }
 
-  async createSimple(body: SimpleCallBody, key?: string): Promise<Record<string, unknown>> {
+  async createSimple(body: SimpleCallBody, key?: string, submission?: Submission): Promise<Record<string, unknown>> {
     if (body.clientId !== this.deps.orgId) throw new ApiError(403, "clientId does not match the authenticated workspace.");
     const { clientId, agentId, fromNumber, toNumber, customData, ...custom } = body;
     const variables = normalizeVariables({ ...custom, ...customData, clientId, agentId, fromNumber, toNumber });
@@ -108,7 +109,7 @@ export class CallService {
     return this.create(createCallSchema.parse({ assistantId: agentId, phoneNumberId: number?.id,
       customer: { number: toNumber, ...(name ? { name } : {}), email: variables.email, externalId: variables.contactId },
       assistantOverrides: { variableValues: variables },
-    }), key);
+    }), key, "", submission);
   }
 
   async createDashboard(input: z.infer<typeof callRequestSchema>, key?: string) {
@@ -121,12 +122,12 @@ export class CallService {
     return this.create(body, parsedKey.data, buildBrief(input.context, input.plannedMinutes));
   }
 
-  async create(body: CreateCallBody, idempotencyKey?: string, brief = ""): Promise<Record<string, unknown>> {
+  async create(body: CreateCallBody, idempotencyKey?: string, brief = "", submission?: Submission): Promise<Record<string, unknown>> {
     this.assertCanAdmit();
     if ((await this.deps.queue.depth()) >= env.MAX_QUEUED_CALLS)
       throw new ApiError(429, "Call queue is full. Retry later.", { "retry-after": "5" });
     const base = await this.baseAssistant(body);
-    if (body.customer) return this.admit(body, body.customer, base, idempotencyKey, brief);
+    if (body.customer) return this.admit(body, body.customer, base, idempotencyKey, brief, submission, 0);
     const customers = body.customers ?? [];
     const results: Record<string, unknown>[] = [];
     const errors: BatchFailure[] = [];
@@ -134,9 +135,12 @@ export class CallService {
       const chunk = customers.slice(offset, offset + BATCH_PARALLELISM);
       const settled = await Promise.allSettled(
         chunk.map((customer, index) =>
-          this.admit(body, customer, base, idempotencyKey ? `${idempotencyKey}:${offset + index}` : undefined),
+          this.admit(body, customer, base, idempotencyKey ? `${idempotencyKey}:${offset + index}` : undefined, "", submission, offset + index),
         ),
       );
+      await Promise.all(settled.map(async (item, i) => {
+        if (item.status === "rejected") await submission?.reject(offset + i, item.reason);
+      }));
       settled.forEach((outcome, index) => {
         if (outcome.status === "fulfilled") results.push(outcome.value);
         else {
@@ -169,8 +173,10 @@ export class CallService {
     base: { body: AssistantBody; assistantId?: string },
     idempotencyKey?: string,
     brief = "",
+    submission?: Submission,
+    index = 0,
   ): Promise<Record<string, unknown>> {
-    const id = randomUUID();
+    const id = submission ? memberId(submission.id, index) : randomUUID();
     const { variableValues: _bodyVariables, ...callOverrides } = body.assistantOverrides ?? {};
     const { variableValues: _customerVariables, ...customerOverrides } = customer.assistantOverrides ?? {};
     const overrides = mergeAssistant(callOverrides, customerOverrides);
@@ -186,6 +192,10 @@ export class CallService {
     const timestamp = new Date(now).toISOString();
     const { document, replayed } = await this.deps.requests.insert({
       id,
+      ...(submission ? { transitions: [{ id: randomUUID(), at: timestamp, event: "queue.admitted", runAt: Math.max(now, earliest),
+        workspaceLimit: env.MAX_CONCURRENT_CALLS, globalLimit: env.GLOBAL_CALL_LIMIT, callsPerMinute: env.CALLS_PER_MINUTE }],
+        campaignId: submission.id, submissionIndex: index, revision: process.env.APP_REVISION, recordingEnabled: env.RECORDING_ENABLED,
+        configDigest: createHash("sha256").update(JSON.stringify([base.body, overrides, tools.map(tool => tool.id)])).digest("hex") } : {}),
       phase: scheduled ? "scheduled" : "queued",
       ...(body.name ? { name: body.name } : {}),
       ...(base.assistantId ? { assistantId: base.assistantId } : { transientAssistant: base.body }),
@@ -204,6 +214,7 @@ export class CallService {
       createdAt: timestamp,
       updatedAt: timestamp,
     });
+    await submission?.link(index, document.id);
     if (!replayed) {
       try {
         await this.deps.queue.enqueue(document.id, document.runAt, false, env.MAX_QUEUED_CALLS);

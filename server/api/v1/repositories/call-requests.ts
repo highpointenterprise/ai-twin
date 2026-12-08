@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { MongoServerError, type Collection, type Db, type Filter } from "mongodb";
 import type { ToolConfig } from "../../../../lib/config";
 import type { AgentConfig } from "../../../../lib/types";
@@ -31,6 +32,15 @@ export interface CallRequestDocument {
   brief: string;
   schedulePlan?: { earliestAt?: string; latestAt?: string };
   providerCallSid?: string;
+  campaignId?: string;
+  submissionIndex?: number;
+  revision?: string;
+  recordingEnabled?: boolean;
+  configDigest?: string;
+  transitions?: {
+    id?: string; at: string; event: string; revision?: string; reason?: string; runAt?: number;
+    workspaceLimit?: number; globalLimit?: number; callsPerMinute?: number;
+  }[];
   attempts: number;
   runAt: number;
   failure?: CallFailure;
@@ -41,7 +51,10 @@ export interface CallRequestDocument {
   queueSyncedAt?: string;
 }
 
-type Stored = CallRequestDocument & { _id: string };
+const transition = (event: string, extra: { reason?: string; runAt?: number } = {}) => ({
+  $each: [{ id: randomUUID(), at: new Date().toISOString(), event, revision: process.env.APP_REVISION, ...extra }], $slice: -128,
+});
+type Stored = CallRequestDocument & { _id: string; removed?: "cancelled" | "deleted" };
 
 export interface CallRequestFilter {
   id?: string;
@@ -83,7 +96,13 @@ export class CallRequestRepository {
       await this.requests.insertOne(stored);
       return { document: strip(stored), replayed: false };
     } catch (error) {
-      if (error instanceof MongoServerError && error.code === 11000 && document.idempotencyKey) {
+      if (error instanceof MongoServerError && error.code === 11000) {
+        const same = document.campaignId && await this.requests.findOne({ _id: document.id, orgId: this.orgId, campaignId: document.campaignId });
+        if (same) {
+          if (same.removed) throw conflict("Campaign member has been removed.");
+          return { document: strip(same), replayed: true };
+        }
+        if (!document.idempotencyKey) throw error;
         const existing = await this.requests.findOne({ orgId: this.orgId, idempotencyKey: document.idempotencyKey });
         if (existing) {
           if (existing.requestHash && document.requestHash && existing.requestHash !== document.requestHash) throw conflict("Idempotency-Key was already used for a different call request.");
@@ -95,17 +114,17 @@ export class CallRequestRepository {
   }
 
   async get(id: string): Promise<CallRequestDocument | undefined> {
-    const document = await this.requests.findOne({ _id: id, orgId: this.orgId });
+    const document = await this.requests.findOne({ _id: id, orgId: this.orgId, removed: { $exists: false } });
     return document ? strip(document) : undefined;
   }
 
   async getBySid(sid: string): Promise<CallRequestDocument | undefined> {
-    const document = await this.requests.findOne({ providerCallSid: sid, orgId: this.orgId });
+    const document = await this.requests.findOne({ providerCallSid: sid, orgId: this.orgId, removed: { $exists: false } });
     return document ? strip(document) : undefined;
   }
 
   async list(filter: CallRequestFilter): Promise<CallRequestDocument[]> {
-    const query: Filter<Stored> = { orgId: this.orgId, ...timeFilters(filter.range) };
+    const query: Filter<Stored> = { orgId: this.orgId, removed: { $exists: false }, ...timeFilters(filter.range) };
     if (filter.id) query.$or = [{ _id: filter.id }, { providerCallSid: filter.id }];
     if (filter.assistantId) query.assistantId = filter.assistantId;
     if (filter.phoneNumberId) query.phoneNumberId = filter.phoneNumberId;
@@ -122,8 +141,11 @@ export class CallRequestRepository {
   async beginDial(id: string): Promise<CallRequestDocument | undefined> {
     const now = new Date().toISOString();
     const claimed = await this.requests.findOneAndUpdate(
-      { _id: id, phase: { $in: ["queued", "scheduled"] } },
-      { $set: { phase: "dialing", updatedAt: now, dialedAt: now }, $inc: { attempts: 1 } },
+      { _id: id, orgId: this.orgId, phase: { $in: ["queued", "scheduled"] } },
+      [{ $set: { phase: "dialing", updatedAt: now, dialedAt: now, attempts: { $add: ["$attempts", 1] },
+        transitions: { $slice: [{ $concatArrays: [{ $ifNull: ["$transitions", []] },
+          [{ id: randomUUID(), at: now, event: "dispatch.started", runAt: "$runAt", revision: { $literal: process.env.APP_REVISION ?? null } }]] }, -128] },
+      } }],
       { returnDocument: "after" },
     );
     return claimed ? strip(claimed) : undefined;
@@ -131,15 +153,16 @@ export class CallRequestRepository {
 
   async markPlaced(id: string, sid: string): Promise<void> {
     await this.requests.updateOne(
-      { _id: id, phase: "dialing" },
-      { $set: { phase: "placed", providerCallSid: sid, updatedAt: new Date().toISOString() }, $unset: { failure: "" } },
+      { _id: id, orgId: this.orgId, phase: "dialing" },
+      { $push: { transitions: transition("dispatch.placed") }, $set: { phase: "placed", providerCallSid: sid, updatedAt: new Date().toISOString() }, $unset: { failure: "" } },
     );
   }
 
-  async requeue(id: string, runAt: number, message: string): Promise<void> {
+  async requeue(id: string, runAt: number, message: string, reason = "retry"): Promise<void> {
     await this.requests.updateOne(
-      { _id: id, phase: "dialing" },
+      { _id: id, orgId: this.orgId, phase: "dialing" },
       {
+        $push: { transitions: transition("dispatch.requeued", { runAt, reason }) },
         $set: {
           phase: "queued",
           runAt,
@@ -152,23 +175,34 @@ export class CallRequestRepository {
 
   async fail(id: string, failure: CallFailure): Promise<void> {
     await this.requests.updateOne(
-      { _id: id, phase: { $in: ["queued", "scheduled", "dialing"] } },
-      { $set: { phase: "failed", failure, updatedAt: new Date().toISOString() } },
+      { _id: id, orgId: this.orgId, phase: { $in: ["queued", "scheduled", "dialing"] } },
+      { $push: { transitions: transition("dispatch.failed", { reason: failure.reason }) }, $set: { phase: "failed", failure, updatedAt: new Date().toISOString() } },
     );
   }
 
   async cancel(id: string): Promise<CallRequestDocument | undefined> {
-    const removed = await this.requests.findOneAndDelete({ _id: id, orgId: this.orgId, phase: { $in: ["queued", "scheduled"] } });
+    return this.remove(id, "cancelled", { phase: { $in: ["queued", "scheduled"] } });
+  }
+
+  private async remove(id: string, reason: "cancelled" | "deleted", condition: Filter<Stored>) {
+    const filter = { _id: id, orgId: this.orgId, ...condition };
+    // Strip contact/configuration and release the public idempotency key atomically with cancellation.
+    const previous = await this.requests.findOneAndUpdate({ ...filter, campaignId: { $type: "string" }, removed: { $exists: false } }, [
+      { $project: { id: 1, orgId: 1, campaignId: 1, submissionIndex: 1, attempts: 1, revision: 1, configDigest: 1, transitions: 1,
+        assistantId: 1, phoneNumberId: 1, createdAt: 1, dialedAt: 1, runAt: 1, diagnosticSid: "$providerCallSid",
+        removed: { $literal: reason }, updatedAt: { $literal: new Date().toISOString() } } },
+    ], { returnDocument: "before" });
+    const removed = previous ?? await this.requests.findOneAndDelete({ ...filter, campaignId: { $exists: false } });
     return removed ? strip(removed) : undefined;
   }
 
   async delete(id: string): Promise<void> {
-    await this.requests.deleteOne({ _id: id, orgId: this.orgId });
+    await this.remove(id, "deleted", {});
   }
 
   async rename(id: string, name: string | undefined): Promise<CallRequestDocument | undefined> {
     const updated = await this.requests.findOneAndUpdate(
-      { _id: id, orgId: this.orgId },
+      { _id: id, orgId: this.orgId, removed: { $exists: false } },
       { $set: { updatedAt: new Date().toISOString(), ...(name !== undefined ? { name } : {}) }, ...(name === undefined ? { $unset: { name: "" } } : {}) },
       { returnDocument: "after" },
     );

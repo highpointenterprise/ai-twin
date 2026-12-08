@@ -1,3 +1,4 @@
+import { dashboardCallExports } from "./diagnostics/dashboard";
 import { limitedSynthesizer } from "./speech/limited";
 import { reconcileEndedCalls } from "./calls/recovery";
 import { OpeningPreparation } from "./speech/preparation";
@@ -198,7 +199,7 @@ async function main(): Promise<void> {
       return createTwilioTelephony(() => auth).getCallUsage(sid);
     },
   });
-  const serverEvents = new AssistantServerEvents({ db, userId: env.WORKSPACE_USER_ID, calls, objects, baseUrl: env.PUBLIC_BASE_URL });
+  const serverEvents = new AssistantServerEvents({ traces, db, userId: env.WORKSPACE_USER_ID, calls, objects, baseUrl: env.PUBLIC_BASE_URL });
   await serverEvents.initialize();
   serverEvents.start();
   startupStage = "Redis job queue";
@@ -219,6 +220,9 @@ async function main(): Promise<void> {
       await calls.exportArtifacts(sid, objects);
       let result = await billing.finalize(sid);
       if ((await billing.pricing.forCall(sid)).hosting.storage) result = await billing.finalize(sid);
+      traces.background(sid, "billing.reconciled", { status: result.cost.status ?? "unknown",
+        reconciliation: result.cost.reconciliationStatus ?? "unknown", missingMeasurements: result.retryReasons.length,
+        pricingVersion: result.cost.pricingVersion ?? "unknown", storageRevision: record.storageRevision ?? 0 });
       if (result.retryReasons.length)
         throw new Error(result.retryReasons.join(" "));
       await calls.markArchived(sid, record.storageRevision ?? 0);
@@ -232,6 +236,7 @@ async function main(): Promise<void> {
     { prefix: env.REDIS_PREFIX, concurrency: env.ARTIFACT_CONCURRENCY },
   );
   recordings = new CallRecordings({
+    traces,
     db, calls, objects, enabled: env.RECORDING_ENABLED,
     credentials: async (call) => {
       const auth = call.twilioAccountSid ? await credentials.forAccount(call.twilioAccountSid) : twilioSettings.current();
@@ -324,6 +329,7 @@ async function main(): Promise<void> {
     callState,
     finalizeCall,
     serverEvents: serverEvents.outbox,
+    callExportsRouter: dashboardCallExports(db, env.WORKSPACE_USER_ID, calls),
     billingRouter: billingRoutes(db, env.WORKSPACE_USER_ID, billing.pricing),
     meetings,
     retryStorage: async (sid) => {

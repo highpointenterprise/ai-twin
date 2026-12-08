@@ -74,6 +74,7 @@ export interface HttpDeps {
   warmTransfers?: WarmTransferCoordinator;
   twilioSettings?: TwilioSettings;
   billingRouter?: Router;
+  callExportsRouter?: Router;
   apiKeysRouter?: Router;
   createCallRouter?: Router;
   phoneNumbers?: import("../phone-numbers/service").PhoneNumbers;
@@ -341,6 +342,7 @@ export const createAdminApp = (
   );
   if (d.createCallRouter) app.use("/api/create-call", d.createCallRouter);
   if (d.apiKeysRouter) app.use("/api/api-keys", d.apiKeysRouter);
+  if (d.callExportsRouter) app.use("/api/call-exports", d.callExportsRouter);
   if (d.billingRouter) app.use("/api/billing", d.billingRouter);
   app.get(
     "/api/agents",
@@ -674,7 +676,9 @@ export const createAdminApp = (
       const r = await registry.load(req.params.sid);
       if (!r) throw new HttpError(404, "Call not found.");
       if (!["completed", "failed"].includes(r.status)) {
+        traces.for(r.sid).log("call.hangup_requested", { initiator: "dashboard-user" });
         await telephony.endCall(r.sid);
+        traces.for(r.sid).log("call.hangup_accepted", { initiator: "dashboard-user" });
         await d.warmTransfers?.callerEnded(r.sid);
         registry.patch(r.sid, { endedReason: "user-ended" });
         registry.update(r.sid, "completed");
@@ -1076,6 +1080,8 @@ export const createPublicApp = (d: HttpDeps): Express => {
         registry.patch(b.CallSid, { endedReason: b.CallStatus });
       traces.for(b.CallSid).log("twilio.status", {
         status: b.CallStatus ?? "unknown",
+        providerSequence: String(req.body.SequenceNumber ?? "").slice(0, 20),
+        providerTimestamp: String(req.body.Timestamp ?? "").slice(0, 64),
         errorCode:
           typeof req.body.ErrorCode === "string" ? req.body.ErrorCode : "",
         errorMessage:

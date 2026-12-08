@@ -229,11 +229,16 @@ test(
       (await request(keyA.key, `/workspaces/${owners[1].id}/call`)).status,
       401,
     );
+    const publicOrigin = env.PUBLIC_BASE_URL;
+    env.WORKSPACE_USER_ID = owners[0].id;
+    env.PUBLIC_BASE_URL = publicOrigin + "/workspaces/" + owners[0].id;
     await a.api.dispatcher.start();
     await until(() => a.placed.length === 1);
     assert.equal(a.placed[0].from, a.numbers[0].phoneNumber);
     assert.equal(a.placed[0].to, payload.customer.number);
     await a.api.dispatcher.stop();
+    env.WORKSPACE_USER_ID = saved.WORKSPACE_USER_ID;
+    env.PUBLIC_BASE_URL = publicOrigin;
     const dashboardCall = (body: unknown, key = "dashboard-call-only") => fetch(`${adminUrl}/api/calls`, {
       method: "POST", headers: { authorization: `Bearer ${sessions[0]!.token}`, "content-type": "application/json", "idempotency-key": key }, body: JSON.stringify(body),
     });
@@ -267,8 +272,7 @@ test(
         ?.agent.firstMessage,
       "Hi Alice",
     );
-    const batch = await (
-      await request(keyA.key, "/call", "POST", {
+    const batchResponse = await request(keyA.key, "/call", "POST", {
         assistantId: payload.assistantId,
         phoneNumberId: payload.phoneNumberId,
         customers: [
@@ -284,8 +288,93 @@ test(
             },
           },
         ],
-      })
-    ).json();
+      });
+    const batch = await batchResponse.json();
+    const campaignPath = "/campaign/" + batchResponse.headers.get("x-campaign-id");
+    assert.equal((await request(undefined, campaignPath)).status, 401);
+    assert.equal((await request(keyB.key, campaignPath)).status, 404);
+    assert.equal((await (await request(keyA.key, campaignPath)).json()).count, 2);
+    const acceptedPath = campaignPath + "/members/0";
+    assert.equal((await (await request(keyA.key, acceptedPath)).json()).id, batch.results[0].id);
+    assert.equal((await (await request(keyA.key, campaignPath + "/members/1")).json()).admission, "rejected");
+    assert.equal((await request(keyB.key, acceptedPath)).status, 404);
+    assert.equal((await request(keyA.key, campaignPath + "/members/2")).status, 404);
+    assert.equal((await request(keyA.key, "/call/" + batch.results[0].id, "DELETE")).status, 200);
+    assert.equal((await request(keyA.key, "/call/" + batch.results[0].id)).status, 404);
+    assert.equal((await (await request(keyA.key, acceptedPath)).json()).phase, "cancelled");
+    const placedPath = "/campaign/" + result.headers.get("x-campaign-id") + "/members/0";
+    const placed = await (await request(keyA.key, placedPath)).json();
+    assert.equal(placed.attempts, 1);
+    assert.deepEqual(placed.transitions.map((step: { event: string }) => step.event), ["queue.admitted", "dispatch.started", "dispatch.placed"]);
+    const tracePath = placedPath + "/" + placed.providerSid;
+    for (const route of ["events", "transcript", "recording"])
+      assert.equal((await request(keyB.key, tracePath + "/" + route)).status, 404);
+    await t.test("export the authenticated persisted trace, including repeated and out-of-order provider callbacks", async () => {
+      const { exportCampaign } = await import("../scripts/diagnostics/export");
+      const { backend } = await import("../scripts/diagnostics/api");
+      const { mkdtemp, readFile, rm } = await import("node:fs/promises");
+      const { join } = await import("node:path");
+      const { tmpdir } = await import("node:os");
+      const root = await mkdtemp(join(tmpdir(), "call-api-export-"));
+      try {
+        const sid = placed.providerSid;
+        const at = Date.now();
+        for (const [i, sequence] of [2, 1, 2].entries())
+          await a.calls.appendEvent(sid, { at: at + i, event: "twilio.status", detail: {
+            providerSequence: sequence, status: sequence === 1 ? "ringing" : "completed" } }, "callback-" + i);
+        await a.calls.appendTranscript(sid, { at, role: "caller", text: "example@example.com" }, "line");
+        const diag = await exportCampaign(root, result.headers.get("x-campaign-id")!, backend(url, keyA.key), url,
+          { watch: false, recordings: false, settleMs: 0, concurrency: 1, pollMs: 100 });
+        assert.equal(diag.counts.errors, 0);
+        assert.equal(diag.counts.submitted, 1);
+        assert.equal(diag.counts.attempts, 1);
+        const detailDir = join(root, "calls", call.id);
+        const events = (await readFile(join(detailDir, "events.jsonl"), "utf8")).trimEnd().split("\n").map(row => JSON.parse(row));
+        assert.deepEqual(events.filter(e => e.event === "twilio.status").map(e => e.detail.providerSequence), [2, 1, 2]);
+        assert.match(await readFile(join(detailDir, "transcript.jsonl"), "utf8"), /\[email\]/);
+        assert.equal((await request(keyA.key, acceptedPath + "/" + sid + "/events")).status, 404);
+      } finally { await rm(root, { recursive: true, force: true }); }
+    });
+    await t.test("dashboard session exports finished individual calls by assistant with every trace page and usage", async () => {
+      const { writeCallExport } = await import("../lib/dashboard-call-export");
+      const sid = placed.providerSid;
+      const http = (path: string, who = 0) => fetch(adminUrl + "/api/call-exports" + path, {
+        headers: { authorization: "Bearer " + sessions[who]!.token },
+      });
+      assert.equal((await http("/call/" + sid + "/events", 1)).status, 404);
+      assert.equal((await fetch(adminUrl + "/api/call-exports?limit=1")).status, 401);
+      assert.equal((await http("?limit=0")).status, 400);
+      await a.calls.update(sid, "completed");
+      await a.calls.saveUsage(sid, { network: { receivedBytes: 2345 }, secret: "fixture-private" });
+      const at = Date.now();
+      await dbA.collection<{ _id: string; callId: string; at: number; event: string; detail: object }>("call_events")
+        .insertMany(Array.from({ length: 290 }, (_, i) => ({
+          _id: sid + ":export-" + i, callId: sid, at: at + i, event: "fixture.export", detail: { index: i },
+        })));
+      const get = async <T,>(path: string): Promise<T> => {
+        const response = await http(path);
+        assert.equal(response.status, 200);
+        return response.json();
+      };
+      assert.deepEqual(await get("?limit=1&assistantId=" + b.phone.assistant.id), []);
+      const selected = await get<{ kind: "call" | "request"; id: string }[]>("?limit=1&assistantId=" + payload.assistantId);
+      assert.equal(selected.length, 1);
+      // A cancellation in the same assistant's history can be newer than the placed call.
+      const all = await get<typeof selected>("?limit=100&assistantId=" + payload.assistantId);
+      assert.ok(all.some(row => row.id === sid));
+      assert.ok(all.some(row => row.kind === "request"));
+      const chunks: string[] = [];
+      const errors = await writeCallExport(all, { assistantId: payload.assistantId, limit: 100 },
+        path => get("/" + path), async chunk => { chunks.push(chunk); }, () => {}, new AbortController().signal);
+      assert.equal(errors, 0);
+      const content = chunks.join("");
+      assert.ok(!content.includes("fixture-private"));
+      const rows = content.trimEnd().split("\n").map(l => JSON.parse(l));
+      assert.equal(rows.filter(r => r.type === "event" && r.row.event === "fixture.export").length, 290);
+      assert.equal(rows.find(r => r.type === "call" && r.id === sid).legs[0].usage.network.receivedBytes, 2345);
+      assert.ok(rows.some(r => r.type === "transcript" && r.row.text === "[email]"));
+      assert.equal(rows.at(-1).status, "all-persisted-pages-read");
+    });
     assert.equal(batch.results.length, 1);
     assert.equal(batch.errors.length, 1);
     assert.deepEqual(Object.keys(batch.errors[0]).sort(), [

@@ -3,7 +3,7 @@ import { recordingsComplete } from "../recordings/service";
 import type { Db } from "mongodb";
 import type { MongoCallRepository } from "../storage/calls";
 import type { ObjectStore } from "../storage/objects";
-import { logEvent } from "../observability/trace";
+import { logEvent, type TraceStore } from "../observability/trace";
 import { endOfCallReport, type ReportArtifact } from "./end-of-call-report";
 import {
   MAX_DELIVERY_ATTEMPTS,
@@ -25,6 +25,7 @@ export class AssistantServerEvents {
   private readonly abort = new AbortController();
   constructor(
     private readonly deps: {
+      traces?: TraceStore;
       db: Db;
       userId: string;
       calls: MongoCallRepository;
@@ -151,6 +152,7 @@ export class AssistantServerEvents {
         signal,
       });
       await this.outbox.success(delivery, status);
+      this.deps.traces?.background(delivery.callId, "webhook.delivered", { deliveryId: delivery._id, attempt: delivery.attempts, status });
       logEvent("webhook.delivered", {
         sid: delivery.callId,
         event: delivery.event,
@@ -167,6 +169,8 @@ export class AssistantServerEvents {
               true,
             );
       const state = await this.outbox.failure(delivery, failure);
+      this.deps.traces?.background(delivery.callId, state === "failed" ? "webhook.failed" : "webhook.retry_scheduled",
+        { deliveryId: delivery._id, attempt: delivery.attempts, status: failure.status ?? 0 });
       logEvent(
         state === "failed" ? "webhook.failed" : "webhook.retry_scheduled",
         {

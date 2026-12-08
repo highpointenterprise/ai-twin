@@ -1,3 +1,4 @@
+import type { TraceStore } from "../observability/trace";
 import { Readable } from "node:stream";
 import type { Collection, Db } from "mongodb";
 import type { TwilioCredentials } from "../../lib/twilio";
@@ -46,6 +47,7 @@ export class CallRecordings {
       calls: MongoCallRepository;
       objects: ObjectStore;
       enabled: boolean;
+      traces?: TraceStore;
       credentials: (call: StoredCall) => Promise<TwilioCredentials>;
       enqueue: (
         sid: string,
@@ -75,6 +77,7 @@ export class CallRecordings {
       },
       { upsert: true },
     );
+    this.deps.traces?.background(sid, "recording.requested");
     return (await this.requests.findOne({ _id: sid }))?.state === "requested";
   }
   async confirmStarted(sid: string) {
@@ -121,6 +124,7 @@ export class CallRecordings {
       },
       { returnDocument: "after" },
     );
+    this.deps.traces?.background(sid, "recording.callback", { recordingSid, status, applied: !!updated });
     if (updated && status === "completed")
       await this.deps.enqueue(sid, recordingSid);
   }
@@ -160,6 +164,7 @@ export class CallRecordings {
         throw new Error("Recording does not belong to this call.");
       if (metadata.status !== "completed")
         throw new Error("Recording is still processing.");
+      this.deps.traces?.background(sid, "recording.processing", { recordingSid, attempt: job?.attempts ?? 1 });
       stage = "dual-channel download";
       const response = await (this.deps.request ?? fetch)(
         `https://api.twilio.com/2010-04-01/Accounts/${auth.accountSid}/Recordings/${recordingSid}.wav?RequestedChannels=2`,
@@ -190,7 +195,9 @@ export class CallRecordings {
           $unset: { nextCheckAt: "", lastError: "" },
         },
       );
+      this.deps.traces?.background(sid, "recording.uploaded", { recordingSid });
     } catch {
+      this.deps.traces?.background(sid, "recording.processing_failed", { recordingSid, stage });
       await this.requests.updateOne(
         { _id: sid, recordingSid },
         {

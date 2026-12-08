@@ -41,6 +41,7 @@ export class CallLauncher {
         token: signStreamToken(request.agent.id, callId),
       });
       this.deps.openings?.start(callId, request.agent);
+      const createStartedAt = Date.now();
       const sid = await telephony.placeCall({
         to: request.customer.number,
         from: request.from,
@@ -49,6 +50,8 @@ export class CallLauncher {
         voicemail: request.agent.voicemailDetection,
       });
       acceptedSid = sid;
+      traces.for(sid).log("provider.call_created", { callId, attempt: request.attempts, createStartedAt,
+        ms: Date.now() - createStartedAt });
       this.deps.openings?.bind(callId, sid, traces.for(sid));
       await contexts.bindAsync(callId, sid);
       if (!registry.get(sid))

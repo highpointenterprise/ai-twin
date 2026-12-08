@@ -193,7 +193,7 @@ export class CallDispatcher {
   private async retryLater(request: CallRequestDocument, delayMs: number, message: string, result: string): Promise<void> {
     const { requests, queue, callState } = this.deps;
     const runAt = Date.now() + delayMs;
-    await requests.requeue(request.id, runAt, message);
+    await requests.requeue(request.id, runAt, message, result);
     await queue.enqueue(request.id, runAt);
     await queue.acknowledge(request.id);
     await callState.release(request.id);

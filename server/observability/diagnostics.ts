@@ -15,7 +15,7 @@ export interface DiagnosticEvent extends TraceEvent {
   scope: string;
 }
 const sensitiveKey =
-  /token|secret|password|authorization|api.?key|cookie|signature|payload|raw.?audio/i;
+  /token|secret|password|authorization|api.?key|cookie|signature|payload|credential|tool.?arguments|tool.?result|^headers?$|raw.?audio/i;
 const SECRET_TTL_MS = 30_000;
 let secretCache: { at: number; values: string[] } | undefined;
 const secretValues = (): string[] => {
@@ -38,6 +38,9 @@ export function redactText(value: string): string {
   for (const secret of secretValues())
     if (text.includes(secret)) text = text.split(secret).join("[redacted]");
   return text
+    .replace(/\btwk_[A-Za-z0-9_-]{16,}/g, "[redacted]")
+    .replace(/\b(password|secret|api[_-]?key)\s*[:=]\s*[^\s,"'}]+/gi, "$1=[redacted]")
+    .replace(/\b(?:https?|wss?):\/\/[^\s<>"']+[?#][^\s<>"']*/gi, "[redacted URL]")
     .replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9_+./=-]+/gi, "$1 [redacted]")
     .replace(
       /([?&](?:token|key|signature|api_key|access_token)=)[^\s&#"']+/gi,
@@ -135,6 +138,7 @@ export class DiagnosticLog {
       this.flushSync();
       return;
     }
+    if (this.buffer.length >= 2000) return;
     this.buffer.push(line);
     this.timer ??= setTimeout(() => void this.flush(), this.flushIntervalMs);
     this.timer.unref();

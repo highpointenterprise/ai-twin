@@ -243,6 +243,20 @@ export class MongoCallRepository {
       $setOnInsert: { callId: sid, ...line },
     }, { upsert: true });
   }
+  async evidenceCounts(sid: string) {
+    const [events, transcript] = await Promise.all([
+      this.events.countDocuments({ callId: sid }), this.transcripts.countDocuments({ callId: sid }),
+    ]);
+    return { events, transcript };
+  }
+  async evidencePage(sid: string, kind: "events" | "transcript", after?: string) {
+    const limit = 250;
+    const collection = kind === "events" ? this.events : this.transcripts;
+    const documents = await collection.find(eventFilter(sid, after)).sort({ at: -1, _id: -1 }).limit(limit + 1).toArray();
+    const last = documents[limit - 1];
+    return { rows: documents.slice(0, limit).map(row => "event" in row ? withoutStorage(row) : withoutStorage(row)),
+      nextCursor: documents.length > limit ? cursor(last.at, last._id) : null };
+  }
   async trace(sid: string, options: TraceOptions = {}): Promise<StoredTrace | undefined> {
     const call = await this.get(sid);
     if (!call) return undefined;

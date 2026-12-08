@@ -1,3 +1,4 @@
+import { dashboardCallExports } from "../server/diagnostics/dashboard";
 import { randomUUID } from "node:crypto";
 import type { Db } from "mongodb";
 import Redis from "ioredis";
@@ -80,6 +81,7 @@ export async function createCallFixture(
   const adminServer = createAdminApp(
     {
       ...phone.deps,
+      callExportsRouter: dashboardCallExports(db, owner, calls),
       enqueueCall: (input, key) => api.calls.createDashboard(input, key),
       apiKeysRouter: keyManagementRoutes(
         api.keys,

@@ -7,7 +7,7 @@ import type {
   TranscriptLine,
 } from "../../lib/types";
 import { UsageMeter } from "../billing/meter";
-import { safeDetail, writeDiagnostic } from "./diagnostics";
+import { redactText, safeDetail, writeDiagnostic } from "./diagnostics";
 
 export type TraceRepository = Pick<MongoCallRepository, "appendEvent" | "appendTranscript"> & Partial<Pick<MongoCallRepository, "saveUsageSegment">>;
 
@@ -33,13 +33,32 @@ export class CallTrace {
   private usageTimer?: NodeJS.Timeout;
   private readonly usageProducerId = randomUUID();
   private usageRevision = 0;
+  private sequences = { events: 0, transcript: 0 };
+  private droppedWrites = 0;
+  private persist(write: () => Promise<unknown>) {
+    // Reserve a small part of the same bounded journal queue for loss notices.
+    if (this.pending.size < 9900) return this.pending.enqueue(write);
+    this.droppedWrites++;
+    if (this.droppedWrites === 1) {
+      const event = { event: "trace.backpressure", at: Date.now(), ...this.position("events"),
+        detail: { buffered: this.pending.size, firstLostWrite: true } };
+      writeDiagnostic(this.sid, event.event, event.detail);
+      const id = eventIdentity();
+      if (!this.pending.full && this.repository)
+        this.pending.enqueue(() => this.repository!.appendEvent(this.sid, event, id));
+    }
+  }
+  private position(kind: "events" | "transcript") {
+    return { producerId: this.usageProducerId, sequence: ++this.sequences[kind],
+      droppedWrites: this.droppedWrites, revision: process.env.APP_REVISION };
+  }
   private saveUsage = () => {
     clearTimeout(this.usageTimer);
     this.usageTimer = undefined;
     const snapshot = this.usage.snapshot(),
       revision = ++this.usageRevision;
     if (this.repository?.saveUsageSegment)
-      this.pending.enqueue(async () =>
+      this.persist(async () =>
         this.repository!.saveUsageSegment!(
           this.sid,
           this.usageProducerId,
@@ -72,23 +91,24 @@ export class CallTrace {
   log(event: string, detail: Detail = {}): void {
     const at = Date.now();
     detail = safeDetail(detail);
-    this.events.push({ at, event, detail });
+    const entry = { at, event, detail, ...this.position("events") };
+    this.events.push(entry);
     const eventId = eventIdentity();
     if (this.repository)
-      this.pending.enqueue(async () =>
-        this.repository!.appendEvent(this.sid, { at, event, detail }, eventId),
+      this.persist(async () =>
+        this.repository!.appendEvent(this.sid, entry, eventId),
       );
     if (this.events.length > MAX_EVENTS) this.events.shift();
     writeDiagnostic(this.sid, event, detail);
   }
 
   say(role: TranscriptLine["role"], text: string, latencyMs?: number): void {
-    const line = { at: Date.now(), role, text, latencyMs };
+    const line = { at: Date.now(), role, text: redactText(text), latencyMs, ...this.position("transcript") };
     this.transcript.push(line);
     if (this.transcript.length > MAX_EVENTS) this.transcript.shift();
     const eventId = eventIdentity();
     if (this.repository)
-      this.pending.enqueue(async () =>
+      this.persist(async () =>
         this.repository!.appendTranscript(this.sid, line, eventId),
       );
     if (latencyMs !== undefined) this.latencies.push(latencyMs);
@@ -110,6 +130,7 @@ export class CallTrace {
     this.log("call.summary", {
       duration_s: Math.round((Date.now() - this.startedAt) / 1000),
       turns: stats.turns,
+      transcriptSequence: this.sequences.transcript,
       avg_latency_ms: stats.avgLatencyMs,
       p50_latency_ms: stats.p50LatencyMs,
       max_latency_ms: stats.maxLatencyMs,
@@ -154,6 +175,11 @@ export class TraceStore {
       if (old) this.traces.delete(old[0]);
     }
     return created;
+  }
+
+  background(sid: string, event: string, detail: Detail = {}): void {
+    const trace = this.traces.get(sid) ?? new CallTrace(sid, this.repository, this.pending);
+    trace.log(event, detail);
   }
 
   get(sid: string): CallTrace | undefined {

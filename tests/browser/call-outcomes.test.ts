@@ -1,3 +1,5 @@
+import { dashboardCallExports } from "../../server/diagnostics/dashboard";
+import { AgentStore } from "../../server/store/agents";
 import { finishSignup } from "./auth-helpers";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -22,15 +24,18 @@ test(
     const fixture = await authFixture(async (db) => {
       const calls = new MongoCallRepository(db);
       await calls.initialize();
-      const assistant = agent({
+      const store = new AgentStore(agent({
         server: { url: "https://receiver.example/report", timeoutSeconds: 20 },
-      });
+      }));
+      const [assistant] = store.list();
       for (const [index, endedReason] of [
         "busy",
         "transfer-no-answer",
         "canceled",
       ].entries()) {
+        const ownership = { userId: "browser-owner" };
         await calls.create({
+          ...ownership,
           sid: "CA" + String(index + 1).repeat(32),
           agentId: assistant.id,
           assistant,
@@ -45,6 +50,7 @@ test(
         _id: `${sid}:${String(i).padStart(6, "0")}`, callId: sid, at: 1000 + i,
         event: i === 0 ? "call.very_first_event" : "media.sent", detail: { index: i },
       })));
+      await calls.appendTranscript(sid, { at: 1500, role: "caller", text: "Fixture transcript" });
       service = new AssistantServerEvents({
         db,
         calls,
@@ -70,6 +76,8 @@ test(
         );
       return {
         calls,
+        store,
+        callExportsRouter: dashboardCallExports(db, "browser-owner", calls),
         registry: new CallRegistry(undefined, calls),
         serverEvents: service.outbox,
       };
@@ -141,6 +149,7 @@ test(
     });
     t.after(() => browser.close());
     const context = await browser.newContext();
+    await context.addInitScript(() => Object.defineProperty(window, "showSaveFilePicker", { value: undefined }));
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     page.setDefaultNavigationTimeout(10_000);
@@ -176,13 +185,26 @@ test(
     await page.getByRole("button", { name: /Show 500 earlier events/ }).click();
     assert.match(await page.getByLabel("Call events", { exact: true }).innerText(), /call.very_first_event/);
     const pendingDownload = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Download all logs", exact: true }).click();
+    await page.getByRole("button", { name: "Download event log", exact: true }).click();
     const download = await pendingDownload;
     const stream = await download.createReadStream();
     let downloadedLogs = "";
     for await (const chunk of stream!) downloadedLogs += chunk.toString();
     assert.equal(downloadedLogs.trim().split("\n").length, 1205);
     assert.match(downloadedLogs, /call.very_first_event/);
+    await page.getByLabel("Assistant to export").selectOption({ index: 1 });
+    await page.getByLabel("Most recent finished calls").fill("3");
+    const completeDownload = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download call logs", exact: true }).click();
+    const exported = await completeDownload;
+    assert.match(exported.suggestedFilename(), /\.jsonl$/);
+    let evidence = "";
+    for await (const chunk of (await exported.createReadStream())!) evidence += chunk.toString();
+    const records = evidence.trim().split("\n").map(line => JSON.parse(line));
+    assert.equal(records.filter(record => record.type === "call").length, 3);
+    assert.equal(records.filter(record => record.type === "event").length, 1205);
+    assert.equal(records.find(record => record.type === "transcript").row.text, "Fixture transcript");
+    assert.equal(records.at(-1).errors, 0);
     const delivery = page.getByRole("region", {
       name: "Server webhook delivery",
     });

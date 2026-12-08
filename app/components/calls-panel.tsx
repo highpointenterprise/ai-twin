@@ -8,6 +8,7 @@ import type {
 } from "../../lib/types";
 import { api } from "./api";
 import { callOutcome } from "../../lib/call-outcomes";
+import { CallExport } from "./call-export";
 import { CallRecordings } from "./call-recordings";
 import { CallServerEvents } from "./call-server-events";
 import { useCallTrace } from "./use-call-trace";
@@ -152,6 +153,7 @@ export function CallsPanel({
         <span className="badge">{calls.length} on this page</span>
       </div>
       {queue && <p role="status">{queue.queued} queued · {queue.active} active · up to {queue.limit} concurrent calls</p>}
+      <CallExport agents={agents} selected={selected} />
       {queuedNotice && <p role="status">{queuedNotice}</p>}
       <section>
         <h3>New outbound call</h3>
@@ -341,7 +343,7 @@ export function CallsPanel({
               disabled={!trace || traceLoading || !!traceError}
               onClick={() => trace && downloadCallLogs(active.sid, trace.events)}
             >
-              Download all logs
+              Download event log
             </button>
             <button
               className="ghost"

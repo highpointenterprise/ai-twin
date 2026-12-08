@@ -410,7 +410,9 @@ export class SpeechOutput {
         this.init.trace.log("playback.timeout", { mark: name, timeoutMs });
         reject(new Error("Audio playback acknowledgement timed out."));
       }, timeoutMs);
+      const markSentAt = Date.now();
       this.pending.set(name, () => {
+        this.init.trace.log("playback.mark_latency", { mark: name, ms: Date.now() - markSentAt });
         cleanup();
         resolve();
       });

@@ -23,13 +23,14 @@ async function proxy(request: Request, { params }: { params: Promise<{ path: str
         : path[0] === "voices" && path[1] === "preview" ? { signal: AbortSignal.timeout(25_000) } : {}),
       headers: {
         Authorization: `Bearer ${token}`,
+        ...(path[0] === "create-call" && request.headers.has("x-campaign-id") ? { "X-Campaign-Id": request.headers.get("x-campaign-id")! } : {}),
         ...(request.headers.has("idempotency-key") ? { "Idempotency-Key": request.headers.get("idempotency-key")! } : {}),
         ...(request.headers.has("content-type") ? { "Content-Type": request.headers.get("content-type")! } : {}),
       },
       ...(!["GET", "HEAD"].includes(request.method) ? { body: await limitedBody(request, 128 * 1024) } : {}),
     });
     const outgoing = new Headers({ "Cache-Control": "no-store" });
-    for (const name of ["content-type", "content-disposition", "x-next-cursor", "retry-after"]) {
+    for (const name of ["content-type", "content-disposition", "x-next-cursor", "x-campaign-id", "retry-after"]) {
       const value = response.headers.get(name);
       if (value) outgoing.set(name, value);
     }

@@ -4,8 +4,10 @@ export class PendingWrites {
   private failures: { write: () => Promise<unknown>; error: unknown }[] = [];
   private queued = 0;
   private draining?: Promise<void>;
+  get size() { return this.queued + this.failures.length; }
+  get full() { return this.size >= 10_000; }
   enqueue(write: () => Promise<unknown>): void {
-    if (this.queued + this.failures.length >= 10_000)
+    if (this.full)
       throw new Error(
         "Storage backlog is full; refusing to discard call data.",
       );
@@ -22,7 +24,7 @@ export class PendingWrites {
         this.failures.push({ write, error });
         console.error(
           "storage.write_failed",
-          error instanceof Error ? error.message : "Unknown error",
+          "Retaining write for retry.",
         );
       })
       .finally(() => {

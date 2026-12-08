@@ -48,6 +48,7 @@ export class StandardSession implements ConversationSession {
   private dtmfHandoff = false;
   private backoffUntil = 0;
   private voicedMs = 0;
+  private lastTurnVoiceAt?: number;
   private waitingForScreener = false;
   private idleTimer?: NodeJS.Timeout;
   private readonly deadline: number;
@@ -143,6 +144,7 @@ export class StandardSession implements ConversationSession {
         {
           onSpeechStart: () => {
             if (this.dtmfHandoff || this.closed) return;
+            this.lastTurnVoiceAt = undefined;
             init.trace.log("stt.speech_started");
             this.handling.speechStart();
             if (this.menuPending) {
@@ -179,7 +181,12 @@ export class StandardSession implements ConversationSession {
             if (this.speculating) this.cancelSpeculation();
             else if (this.turn) this.interrupt("transcriber-turn-resumed");
           },
-          onEnd: (text) => this.accept(text),
+          onEnd: (text) => {
+            const last = this.lastTurnVoiceAt;
+            this.lastTurnVoiceAt = undefined;
+            init.trace.log("stt.final", { characters: text.length, ...(last ? { lastVoicedFrameToFinalMs: Date.now() - last } : {}) });
+            this.accept(text);
+          },
           onError: (error) => {
             if (this.dtmfHandoff || this.closed) return;
             init.trace.log("stt.error", { message: error.message });
@@ -203,7 +210,7 @@ export class StandardSession implements ConversationSession {
       });
       if (init.purpose === "voicemail")
         this.run(async (signal) => {
-          await this.speak(init.agent.voicemailDetection.message, signal, true);
+          await this.voicemailMessage(signal);
           await this.end("voicemail");
         });
       else if (init.agent.firstMessageMode === "assistant-waits-for-user")
@@ -258,6 +265,7 @@ export class StandardSession implements ConversationSession {
       }
     } else this.beep.reset();
     if (voiced) {
+      this.lastTurnVoiceAt = Date.now();
       this.voicedMs +=
         (chunk.length * 1000) /
         (format.sampleRate * (format.encoding === "mulaw" ? 1 : 2));
@@ -484,11 +492,7 @@ export class StandardSession implements ConversationSession {
     } else if (decision.action === "leave-message") {
       this.menuPending = false;
       this.run(async (signal) => {
-        await this.speak(
-          this.init.agent.voicemailDetection.message,
-          signal,
-          true,
-        );
+        await this.voicemailMessage(signal);
         signal.throwIfAborted();
         await this.end("voicemail");
       });
@@ -565,6 +569,19 @@ export class StandardSession implements ConversationSession {
           this.armIdle(screening);
         }
       });
+  }
+
+  private async voicemailMessage(signal: AbortSignal) {
+    const message = this.init.agent.voicemailDetection.message;
+    this.init.trace.log("voicemail.message_requested", { characters: message.length });
+    try {
+      await this.speak(message, signal, true);
+      signal.throwIfAborted();
+      if (message.trim()) this.init.trace.log("voicemail.playback_acknowledged");
+    } catch (error) {
+      this.init.trace.log(signal.aborted ? "voicemail.message_interrupted" : "voicemail.playback_failed");
+      throw error;
+    }
   }
 
   private async speak(
@@ -702,6 +719,7 @@ export class StandardSession implements ConversationSession {
       const calls: ToolCall[] = [];
       const began = Date.now();
       let first = true;
+      const requestId = randomUUID();
       const streaming = !buffered && !ivrTurn;
       const segmenter = new SpeechSegmenter();
       const stream = this.output.open(signal, {
@@ -713,6 +731,7 @@ export class StandardSession implements ConversationSession {
       let toolRound = false;
       try {
         this.init.trace.log("llm.requested", {
+          requestId,
           model: agent.model,
           round,
           opening: !!opening,
@@ -743,7 +762,7 @@ export class StandardSession implements ConversationSession {
           signal.throwIfAborted();
           if (first) {
             first = false;
-            this.init.trace.log("llm.first_token", { ms: Date.now() - began });
+            this.init.trace.log("llm.first_token", { requestId, ms: Date.now() - began });
           }
           if (delta.type === "text") {
             text += delta.text;
@@ -756,6 +775,7 @@ export class StandardSession implements ConversationSession {
         if (streaming)
           for (const segment of segmenter.flush()) stream.write(segment);
         this.init.trace.log("llm.completed", {
+          requestId,
           ms: Date.now() - began,
           characters: text.length,
           toolCalls: calls.length,
@@ -829,6 +849,7 @@ export class StandardSession implements ConversationSession {
       } catch (error) {
         if (this.dtmfHandoff && this.closed) return;
         this.init.trace.log(signal.aborted ? "llm.cancelled" : "llm.failed", {
+          requestId,
           round,
           ms: Date.now() - began,
           state: this.handling.state,
@@ -1003,7 +1024,7 @@ export class StandardSession implements ConversationSession {
   private async end(reason: string): Promise<void> {
     if (this.closed || this.ending) return;
     this.ending = true;
-    this.init.trace.log("call.ending", { reason });
+    this.init.trace.log("call.ending", { reason, state: this.handling.state, initiator: "assistant" });
     try {
       await this.deps.endCall?.(this.init.callSid, reason);
     } catch (error) {
