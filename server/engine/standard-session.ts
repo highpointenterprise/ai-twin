@@ -294,6 +294,19 @@ export class StandardSession implements ConversationSession {
       this.interrupt("audio-voice-threshold");
     this.transcriber?.sendAudio(chunk);
   }
+  injectRuntimeContext(text: string): void {
+    if (this.closed || !text.trim()) return;
+    if (text.length > 4000) throw new Error("Runtime context is too long.");
+    this.history.push({ role: "system", content: text });
+  }
+  async sendRuntimeDtmf(keys: string): Promise<void> {
+    if (this.closed || this.ending) throw new Error("Call is closed.");
+    if (!/^[0-9A-D*#wW]{1,32}$/.test(keys)) throw new Error("Invalid DTMF sequence.");
+    const tool = this.init.tools?.find(t => t.type === "dtmf");
+    if (!tool) throw new Error("No keypad tool is attached.");
+    await this.execute({ id: randomUUID(), name: tool.name, arguments: JSON.stringify({ keys }) }, new AbortController().signal);
+  }
+  async endRuntimeCall(reason: string): Promise<void> { await this.end(reason); }
   handleMark(name: string): void {
     this.output.mark(name);
   }
