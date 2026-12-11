@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import WebSocket, { WebSocketServer } from "ws";
-import { LiveClient, boundedLiveText, parseLiveUsage, type LiveEvents } from "../server/voice/live-client";
+import { LiveClient, boundedLiveText, liveTextChunks, parseLiveUsage, type LiveEvents } from "../server/voice/live-client";
 import { liveConfigSchema } from "../lib/live-config";
 import { until } from "./helpers";
 async function fixture(events: Partial<LiveEvents> = {}) {
@@ -64,4 +64,11 @@ test("Live usage rejects invalid or inconsistent totals and context has a byte b
  assert.deepEqual(parseLiveUsage({ seconds: 4 }), { seconds: 4 });
  assert.ok(Buffer.byteLength(boundedLiveText("🙂".repeat(1000))) <= 480);
  assert.equal(boundedLiveText("hello"), "hello");
+});
+
+test("long Live commentary preserves all UTF-8 content across bounded commands", () => {
+ const original = "Hello 🙂 customer. ".repeat(200);
+ const chunks = liveTextChunks(original);
+ assert.equal(chunks.join(""), original);
+ assert.ok(chunks.every(chunk => Buffer.byteLength(chunk) <= 480));
 });

@@ -164,6 +164,7 @@ export class OpeningPreparation {
   ) {}
   start(callId: string, agent: AgentConfig): void {
     if (
+      agent.voiceMode === "live" ||
       agent.firstMessageMode !== "assistant-speaks-first" ||
       !agent.firstMessage.trim() ||
       !agent.voiceId ||

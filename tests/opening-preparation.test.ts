@@ -271,3 +271,13 @@ test("normal conversation still overlaps the voice handshake with model generati
   h.events.onEnd("Hello?");
   await until(() => h.sent.some((m: any) => m.event === "media"));
 });
+
+test("Live opening preparation never starts Classic synthesis", () => {
+  let connections = 0;
+  const preparation = new OpeningPreparation(() => { connections++; throw new Error("Unexpected synthesis"); });
+  try {
+    preparation.start("live-opening", agent({ voiceMode: "live", firstMessageMode: "assistant-speaks-first", firstMessage: "Hello." }));
+    assert.equal(connections, 0);
+    assert.equal(preparation.take("live-opening"), undefined);
+  } finally { preparation.close(); }
+});

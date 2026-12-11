@@ -58,3 +58,12 @@ test("public create-call rejects client IDs without authentication before resolv
   assert.equal(response.status, 401);
   assert.equal(resolved, false);
 });
+
+test("Live prompt variables render per call without changing saved overrides", () => {
+  const original = agent({ liveConfig: { speakerPrompt: "Hello {{full_name}}", reasonerPrompt: "Offer {{product}}" } });
+  const rendered = renderCallAgent(original, { full_name: "Taylor", product: "Support" });
+  assert.equal(rendered.liveConfig.speakerPrompt, "Hello Taylor");
+  assert.equal(rendered.liveConfig.reasonerPrompt, "Offer Support");
+  assert.equal(original.liveConfig.speakerPrompt, "Hello {{full_name}}");
+  assert.throws(() => renderCallAgent(original, {}), /Missing call variables/);
+});

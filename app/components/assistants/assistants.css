@@ -396,3 +396,10 @@
 .personality-pack .personality-choice { display:flex;flex-direction:row;align-items:center;gap:10px; }
 .personality-choice input[type="checkbox"] { width:18px;height:18px;accent-color:#10b981; }
 .personality-pack p { margin:8px 0; }
+
+.live-editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); gap: 24px; }
+.live-prompt-fields { display: grid; gap: 20px; }
+.live-editor-layout textarea { width: 100%; }
+@media (max-width: 1000px) { .live-editor-layout { grid-template-columns: 1fr; } }
+
+.live-editor-layout .settings-grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
