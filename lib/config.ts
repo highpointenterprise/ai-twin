@@ -1,3 +1,4 @@
+import { liveConfigSchema } from "./live-config";
 import { z } from "zod";
 import { assistantServerSchema } from "./assistant-server";
 import { personalityPackIds } from "./personality";
@@ -130,6 +131,8 @@ export const assistantSchema = z
         "assistant-speaks-first-with-model-generated-message",
       ])
       .default("assistant-speaks-first"),
+    voiceMode: z.enum(["classic", "live"]).default("classic"),
+    liveConfig: liveConfigSchema.prefault({}),
     mode: z.literal("standard").default("standard"),
     voiceId: z.string().trim().max(128).default(""),
     realtimeVoice: z.string().default("marin"),

@@ -1,3 +1,4 @@
+import { liveConfigSchema } from "../../../../lib/live-config";
 import { personalityPacksSchema, speakerInstructionsSchema } from "../../../../lib/config";
 import { callHandlingSchema, screeningSchema, voiceSchema as configVoiceSchema } from "../../../../lib/config";
 import { z } from "zod";
@@ -67,6 +68,8 @@ const voicemailDetectionSchema = z.union([
 
 export const assistantBodySchema = z
   .object({
+    voiceMode: z.enum(["classic", "live"]).optional(),
+    liveConfig: liveConfigSchema.partial().strict().optional(),
     name: z.string().trim().min(1).max(40).optional(),
     server: assistantServerSchema.optional(),
     personalityPacks: personalityPacksSchema.optional(),
