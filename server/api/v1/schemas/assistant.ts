@@ -1,3 +1,4 @@
+import { personalityPacksSchema, speakerInstructionsSchema } from "../../../../lib/config";
 import { callHandlingSchema, screeningSchema, voiceSchema as configVoiceSchema } from "../../../../lib/config";
 import { z } from "zod";
 import { assistantServerSchema } from "../../../../lib/assistant-server";
@@ -68,6 +69,8 @@ export const assistantBodySchema = z
   .object({
     name: z.string().trim().min(1).max(40).optional(),
     server: assistantServerSchema.optional(),
+    personalityPacks: personalityPacksSchema.optional(),
+    speakerInstructions: speakerInstructionsSchema.optional(),
     model: modelSchema.optional(),
     voice: voiceSchema.optional(),
     transcriber: transcriberSchema.optional(),

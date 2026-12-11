@@ -1,4 +1,5 @@
 "use client";
+import { PersonalityPacks } from "./personality-packs";
 import { CopyValue } from "../copy-value";
 import { useState } from "react";
 import type { AgentInput } from "@/lib/types";
@@ -130,6 +131,7 @@ export function AssistantEditor({
                 {a.systemPrompt.length.toLocaleString()} / 16,000 characters
               </p>
             </section>
+            <PersonalityPacks value={a} onChange={onChange} />
             <section className="assistant-card">
               <label>
                 First message mode

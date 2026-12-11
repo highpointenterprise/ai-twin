@@ -38,6 +38,8 @@ export const toAgentInput = (body: AssistantBody): AssistantInput => {
   return assistantSchema.parse({
     name: body.name ?? DEFAULT_NAME,
     server: body.server,
+    personalityPacks: body.personalityPacks,
+    speakerInstructions: body.speakerInstructions,
     systemPrompt: systemPrompt(body),
     firstMessage: body.firstMessage,
     firstMessageMode: body.firstMessageMode,
@@ -86,6 +88,8 @@ export const toApiAssistant = (document: AssistantDocument): ApiAssistant => {
     createdAt: document.createdAt,
     updatedAt: document.updatedAt,
     name: document.name,
+    personalityPacks: document.personalityPacks,
+    speakerInstructions: document.speakerInstructions,
     server: document.server ?? { url: "", timeoutSeconds: 20 },
     model: {
       provider: "openai",

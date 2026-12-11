@@ -1,3 +1,4 @@
+import { personalityInstructions } from "../../lib/personality";
 import type { AgentConfig } from "../../lib/types";
 import { expressiveVoice } from "../../lib/voice";
 
@@ -40,7 +41,7 @@ export const buildBrief = (context?: string, plannedMinutes?: number): string =>
     .join("\n\n");
 
 export const buildSystemPrompt = (agent: AgentConfig, brief: string): string =>
-  [agent.systemPrompt, brief, STYLE_RULES,
+  [agent.systemPrompt, brief, STYLE_RULES, personalityInstructions(agent.personalityPacks, agent.speakerInstructions),
     expressiveVoice(agent.voice.model) ? [
       "Voice delivery: the speech renderer supports these inaudible audio tags: [warmly], [calmly], [sympathetic], [confidently], [excited], [serious], [curious], [sad], [happy], [angry], [whispering], [laughs], [sighs]. These tags are the only exception to the no-stage-directions rule. Use sparingly before a complete phrase; never output a tag without spoken words. Never put tags in tool arguments.",
       `Preferred delivery: ${agent.voice.delivery}. Use natural conversational timing; avoid stretched spellings, excessive ellipses, and theatrical goodbyes.`,

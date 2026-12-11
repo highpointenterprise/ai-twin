@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { assistantServerSchema } from "./assistant-server";
+import { personalityPackIds } from "./personality";
 import { voiceModels } from "./voice";
 export const e164 = z
   .string()
@@ -108,10 +109,14 @@ export const dtmfNavigationSchema = z
         .optional(),
   })
   .strict();
+export const personalityPacksSchema = z.array(z.enum(personalityPackIds)).max(personalityPackIds.length).refine(ids => new Set(ids).size === ids.length, "Select each personality pack once.");
+export const speakerInstructionsSchema = z.string().trim().max(1000);
 export const assistantSchema = z
   .object({
     name: z.string().trim().min(1).max(60),
     server: assistantServerSchema.prefault({}),
+    personalityPacks: personalityPacksSchema.default([]),
+    speakerInstructions: speakerInstructionsSchema.default(""),
     systemPrompt: z.string().trim().min(1).max(16000),
     firstMessage: z
       .string()
