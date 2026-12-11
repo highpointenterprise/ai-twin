@@ -34,6 +34,7 @@ export interface TelephonyUsage {
   source: "provider" | "callback";
 }
 export interface CallUsage {
+  voicemailPlaybacks?: number;
   mediaSeconds?: number;
   requests?: ProviderUsageRequest[];
   unmetered?: { provider: string; model: string; reason: string }[];
@@ -47,7 +48,10 @@ export interface ProviderUsageRequest {
   id: string;
   provider: string;
   model: string;
-  kind: "transcriber" | "voice" | "api";
+  kind: "transcriber" | "voice" | "api" | "live";
+  activeSeconds?: number;
+  pausedSeconds?: number;
+  usageFinal?: boolean;
   providerRequestId?: string;
   startedAt: string;
   endedAt?: string;
@@ -61,7 +65,7 @@ export interface ProviderUsageRequest {
 }
 export interface CostLine {
   provider: string;
-  type?: "model" | "transcriber" | "voice" | "transport" | "hosting" | "api";
+  type?: "model" | "transcriber" | "voice" | "transport" | "hosting" | "api" | "live";
   model?: string;
   item: string;
   quantity: number;
@@ -95,6 +99,7 @@ export interface CallCost {
   totalWithRelatedUsd?: number;
   usage?: CallUsage;
   costBreakdown?: {
+    live?: number;
     llm: number; stt: number; tts: number; transport: number; hosting: number; total: number;
     llmPromptTokens: number; llmCompletionTokens: number; llmCachedPromptTokens: number;
     llmInputAudioTokens: number; llmOutputAudioTokens: number; ttsCharacters: number;
@@ -105,6 +110,7 @@ export interface CallCost {
 }
 
 export interface CallRecord {
+  voiceMode?: "classic" | "live";
   sid: string;
   agentId: string;
   direction: "inbound" | "outbound";

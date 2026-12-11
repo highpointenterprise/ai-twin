@@ -103,8 +103,7 @@ export class LiveClient {
     this.rejectStart?.(new Error("Live startup cancelled.")); this.rejectStart = undefined;
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) { this.socket?.terminate(); return; }
     this.closeTimer = setTimeout(() => {
-      if (!this.finalized) this.events.failure("final-usage-timeout");
-      this.socket?.terminate();
+      this.fail("final-usage-timeout");
     }, 15000);
     this.closeTimer.unref();
   }

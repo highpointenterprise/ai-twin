@@ -27,7 +27,7 @@ The registry in `server/voice/settings.ts` exposes verified model/voice choices 
 
 The existing `StandardSession` owns classification, IVR selection limits, attached tool validation, screening, beep/ringback detection, voicemail playback acknowledgements, duration and silence timers. Live receives human conversation audio only after classification; output is gated by the same state. Automated phases close the Live session and clear its queued audio once. New human conversation can open a new session; late events from older sessions cannot play or invoke tools.
 
-Single attached DTMF/transfer tools are presented to delegated reasoning as `send_dtmf`/`transfer_call`; multiple attached tools retain their configured names. Actual execution still goes through the existing validated tool executor. Outbound transfer intent restrictions remain in force. `end_call` is a backend action. Voicemail is delivered exclusively by the existing state machine's leave-message action, not by an unrestricted Live model tool: the fixed message plays through Classic and hangup waits for its playback acknowledgement. This deliberately prevents personality text from granting voicemail or IVR permissions.
+Single attached DTMF/transfer tools are presented to delegated reasoning as `send_dtmf`/`transfer_call`; multiple attached tools retain their configured names. Actual execution still goes through the existing validated tool executor. Outbound transfer intent restrictions remain in force. `end_call` is a backend action. `leave_voicemail` maps to the Classic fixed-message handler and rejects model requests unless the application has confirmed mailbox readiness. The state machine initiates delivery: the fixed message plays through Classic and hangup waits for its playback acknowledgement. This deliberately prevents personality text from granting voicemail or IVR permissions.
 
 Personality packs remain opt-in. Empty selections and speaker instructions generate no additional Classic prompt text. Styles affect conversational generation; fixed messages and permission checks are enforced outside that prompt.
 
@@ -35,4 +35,19 @@ Personality packs remain opt-in. Empty selections and speaker instructions gener
 
 Live has no precise output-audio-complete or truncation event. Generated transcripts are not proof of complete remote playback. Classic guarantees for deterministic speech are therefore retained instead of simulated with arbitrary delays. Startup can delay the opening while provider access is checked; the application timeout bounds that delay. Deepgram still runs for call classification and is an additional cost. Live sessions may restart across automated phases and must be counted individually.
 
-Mocked transport/state tests do not prove paid model access, actual phone timing, carrier DTMF recognition or real-world detection accuracy. An isolated provider smoke call is still required before production enablement. Live UI and billing/reporting are separate subsequent steps in the requested commit order.
+Mocked transport/state tests do not prove paid model access, actual phone timing, carrier DTMF recognition or real-world detection accuracy. An isolated provider smoke call is still required before production enablement. The assistant UI exposes the registry-backed Live controls and preserves Classic settings. Call history labels the requested mode; effective fallback is recorded in call diagnostics.
+
+
+## Costs and reports
+
+Live requests are stored in the existing per-producer usage segments with cumulative provider seconds, active/paused breakdowns and a final-usage flag. Updates do not add cumulative totals repeatedly. Each restarted session has its own request ID. Final reports arriving after call teardown update the durable storage revision for reconciliation; missing final usage leaves an incomplete known subtotal. Actual USD charges, when supplied, supersede the duration calculation.
+
+`server/billing/pricing.ts` holds configurable Live active/paused minute rates; calculations use provider seconds divided by 60 without rounding to a full minute. The existing pricing-policy version and per-call snapshot preserve historical rates. Delegated backend tokens, Deepgram classification, Classic synthesis, telephony and estimated infrastructure remain separate lines. An acknowledged voicemail playback adds an informational zero-dollar line, avoiding a second synthesis/telephony charge.
+
+`server/billing/call-filters.ts` supplies shared assistant, requested mode, status, cost status and UTC date filters. `/api/call-cost-summary` totals the complete matching selection inside the authenticated workspace database. CSV export follows all matching pages (maximum 50,000 calls per export), escapes spreadsheet formulas and leaves unknown costs blank. It is an observation during export, not a locked accounting snapshot. Recurring account charges and taxes still require the existing configured allocations.
+
+## Local verification
+
+Use `npm ci`, `npm run typecheck`, `npm run lint`, `npm run build:api` and `npm run build`. New tests are `tests/live-config.test.ts`, `live-migration.test.ts`, `voice-runtime.test.ts`, `live-settings.test.ts`, `live-client.test.ts`, `live-runtime.test.ts`, `live-cost.test.ts`, and `live-report.test.ts`. Personality invariance is covered in `tests/personality.test.ts`. The assistant and billing browser suites cover persisted mode switching and filtered cost CSV export.
+
+Database tests require a disposable `TEST_MONGODB_URI`; browser suites require a built frontend and installed Playwright Chromium. Redis, object-store and full-worker integration suites have separate fixture requirements. Never point test fixtures at production databases or buckets. No real provider call has been made as part of this implementation.

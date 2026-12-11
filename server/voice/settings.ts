@@ -1,5 +1,5 @@
 import { liveConfigSchema, liveModels, liveVoices } from "../../lib/live-config";
-export const LIVE_SETTINGS_VERSION = "2026-12-10";
+export const LIVE_SETTINGS_VERSION = "2026-12-11";
 const ttlMs = 300000;
 let cached: { until: number; value: ReturnType<typeof build> } | undefined;
 function build() {
@@ -16,6 +16,7 @@ function build() {
    { key: "deterministicSpeechSource", label: "Deterministic speech", type: "select", options: ["classic"], help: "Classic handles voicemail, screening and transfer announcements." },
   ],
   differences: [
+   "If Live cannot start, the call falls back to the saved Classic configuration. The call log records the effective mode.",
    "Live controls conversational turn-taking. Classic VAD and voice sliders do not tune Live speech.",
    "Classic handles fixed speech, IVR, screening and voicemail. Deepgram and any Classic voice usage are billed separately.",
    "Live audio has no provider playback-complete event; generated transcripts are not proof the caller heard every word.",

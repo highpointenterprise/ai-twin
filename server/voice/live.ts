@@ -15,6 +15,10 @@ export class LiveRuntime extends ClassicRuntime {
   private buffered: string[] = [];
   private bufferedBytes = 0;
   private delegation?: AbortController;
+  private speechTurn = 0;
+  private delegationSpeechTurn = 0;
+  private awaitingTranscript = false;
+  private readonly transcriptWaiters = new Set<() => void>();
   private transcript = "";
   private transcriptTimer?: NodeJS.Timeout;
   constructor(init: SessionInit, deps: EngineDeps, private readonly apiKey: string,
@@ -29,7 +33,9 @@ export class LiveRuntime extends ClassicRuntime {
     catch { await this.fallback("session-start-failed"); return; }
     if (this.disposed) return;
     this.session = new StandardSession(this.init, this.deps, {
-      human: text => { void this.activate(text); },
+      human: text => { this.awaitingTranscript = false; for (const ready of this.transcriptWaiters) ready(); void this.activate(text); },
+      speechStart: () => { this.awaitingTranscript = true; this.speechTurn++; },
+      interrupt: () => { if (!this.awaitingTranscript || this.speechTurn > this.delegationSpeechTurn) this.delegation?.abort(); },
       pause: cancel => this.pause(cancel),
       close: () => this.pause(),
     });
@@ -46,13 +52,17 @@ export class LiveRuntime extends ClassicRuntime {
     if (this.pending) return this.pending;
     const generation = ++this.generation;
     const config = this.init.agent.liveConfig;
-    const request = this.init.trace.usage.startRequest("openai", config.model, "api", "seconds");
+    const request = this.init.trace.usage.startRequest("openai", config.model, "live", "seconds");
+    const handledDelegations = new Set<string>();
+    let finalizedUsage = false;
     let previousSeconds = 0;
     let ready = false;
     const usage = (value: LiveUsage, final: boolean) => {
-      if (value.seconds < previousSeconds) return;
+      if (finalizedUsage || value.seconds < previousSeconds) return;
+      finalizedUsage = final;
       this.init.trace.usage.addRequestUnits(request, value.seconds - previousSeconds);
       previousSeconds = value.seconds;
+      this.init.trace.usage.updateRequest(request, { reportedQuantity: value.seconds, activeSeconds: value.active_seconds ?? value.seconds, pausedSeconds: value.paused_seconds ?? 0, usageFinal: final });
       if (final) this.init.trace.usage.updateRequest(request, { status: "completed", endedAt: new Date().toISOString() });
       this.init.trace.log("live.usage", { seconds: value.seconds, activeSeconds: value.active_seconds ?? value.seconds, pausedSeconds: value.paused_seconds ?? 0, final });
     };
@@ -72,13 +82,18 @@ export class LiveRuntime extends ClassicRuntime {
         clearTimeout(this.transcriptTimer);
         this.transcriptTimer = setTimeout(() => this.flushTranscript(), 800);
       },
-      delegation: id => { if (current() && this.active) void this.delegate(client, id, generation); },
+      delegation: id => {
+        if (!current() || !this.active || handledDelegations.has(id)) return;
+        if (handledDelegations.size >= 2048) { void this.endCall("live-delegation-limit"); return; }
+        handledDelegations.add(id);
+        void this.delegate(client, id, generation);
+      },
       usage,
       failure: reason => {
         this.init.trace.usage.updateRequest(request, { status: "failed", endedAt: new Date().toISOString() });
         this.init.trace.usage.markMissing("openai", config.model, "Live final usage unavailable.");
         this.init.trace.log("live.failure", { reason, startup: !ready });
-        if (ready && current() && this.active) void this.endCall("speech-provider-error");
+        if (ready && current()) void this.endCall("pipeline-error-openai-live-failed");
       },
     });
     this.client = client;
@@ -101,9 +116,11 @@ export class LiveRuntime extends ClassicRuntime {
     } catch {
       if (client !== this.client || this.disposed) return;
       this.init.trace.log("live.resume_failed");
-      await this.endCall("speech-provider-error");
+      await this.endCall("pipeline-error-openai-live-failed");
     }
   }
+  injectContext(text: string): void { super.injectContext(text); this.client?.context(text); }
+  async sendDTMF(keys: string): Promise<void> { this.pause(false); await super.sendDTMF(keys); }
   handleInboundAudio(base64: string): void {
     super.handleInboundAudio(base64);
     if (this.classicFallback || this.disposed) return;
@@ -117,11 +134,12 @@ export class LiveRuntime extends ClassicRuntime {
     if (this.delegation || !this.session?.runtimeConversationAllowed) {
       client.context("A backend operation is pending, or this call phase does not permit actions. Wait."); return;
     }
-    const controller = new AbortController(); this.delegation = controller;
+    const controller = new AbortController(); this.delegation = controller; this.delegationSpeechTurn = this.speechTurn;
     const timer = setTimeout(() => controller.abort(), 30000);
     this.flushTranscript();
     this.init.trace.log("live.delegation_started", { delegationId: id });
     try {
+      await this.waitForTranscript(controller.signal);
       const result = await this.session.delegateRuntime(controller.signal);
       if (generation === this.generation && !controller.signal.aborted && this.session.runtimeConversationAllowed && result.trim()) client.commentary(result, id);
       this.init.trace.log("live.delegation_completed", { delegationId: id });
@@ -131,6 +149,17 @@ export class LiveRuntime extends ClassicRuntime {
     } finally {
       clearTimeout(timer); if (this.delegation === controller) this.delegation = undefined;
     }
+  }
+  private waitForTranscript(signal: AbortSignal): Promise<void> {
+    if (!this.awaitingTranscript) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const cleanup = () => { clearTimeout(timer); this.transcriptWaiters.delete(ready); signal.removeEventListener("abort", aborted); };
+      const ready = () => { cleanup(); resolve(); };
+      const aborted = () => { cleanup(); reject(new Error("Delegation cancelled.")); };
+      const timer = setTimeout(() => { cleanup(); reject(new Error("Current caller transcript is not ready.")); }, 2500);
+      this.transcriptWaiters.add(ready); signal.addEventListener("abort", aborted, { once: true });
+      if (signal.aborted) aborted();
+    });
   }
   private flushTranscript(): void {
     clearTimeout(this.transcriptTimer);
