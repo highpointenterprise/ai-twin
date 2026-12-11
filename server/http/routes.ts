@@ -1,3 +1,4 @@
+import { liveSettings } from "../voice/settings";
 import { ApiError } from "../api/v1/http/errors";
 import { healthHandler } from "../runtime/health";
 import { renderCallAgent } from "../calls/variables";
@@ -211,6 +212,7 @@ export const createAdminApp = (
   app.get("/health", healthHandler(d.health ?? (async () => ({ status: "ok", checks: {} }))));
   app.use("/api/v1/auth", auth.router);
   app.use(auth.requireUser);
+  app.get("/api/live/settings", (_req, res) => res.set("Cache-Control", "private, max-age=300").json(liveSettings()));
   app.use(express.json({ limit: "128kb" }));
   app.use(requestLog(traces, "admin"));
   app.use((req, res, next) => {
