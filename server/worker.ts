@@ -1,3 +1,4 @@
+import { createRuntimeSession } from "./voice/session";
 import { dashboardCallExports } from "./diagnostics/dashboard";
 import { limitedSynthesizer } from "./speech/limited";
 import { reconcileEndedCalls } from "./calls/recovery";
@@ -369,7 +370,7 @@ async function main(): Promise<void> {
     factory: (init) =>
       init.purpose === "warm-consultation"
         ? createConsultationSession(init, engine, warmTransfers)
-        : new StandardSession({ ...init, preparedOpening: openings.take(init.callSid) }, engine),
+        : createRuntimeSession({ ...init, preparedOpening: openings.take(init.callSid) }, engine, env.OPENAI_API_KEY),
     onResumed: (id, sid) => warmTransfers.resumed(id, sid),
     onDtmfResumed: (resume, sid) => dtmf.resumed(resume, sid),
     pool,

@@ -1,4 +1,6 @@
 "use client";
+import { LiveSettings } from "./live-settings";
+import { PersonalityPacks } from "./personality-packs";
 import { CopyValue } from "../copy-value";
 import { useState } from "react";
 import type { AgentInput } from "@/lib/types";
@@ -42,7 +44,7 @@ export function AssistantEditor({
     >
       <header className="assistant-editor-header">
         <div>
-          <h1>{a.name || "New assistant"}</h1>
+          <h1>{a.name || "New assistant"}</h1><small>{a.voiceMode === "live" ? "Live" : "Classic"}</small>
           {id && <CopyValue label="Assistant ID" value={id} />}
           <p>{id ? (dirty ? "Unsaved changes" : "Saved") : "New draft"}</p>
         </div>
@@ -76,6 +78,8 @@ export function AssistantEditor({
       <fieldset className="assistant-content" disabled={busy}>
         {view === "Assistant" ? (
           <>
+            <LiveSettings value={a} onChange={onChange} />
+            {a.voiceMode === "live" && <p>Classic settings below are retained for call detection and deterministic speech.</p>}
             <div className="assistant-summaries">
               <SummaryCard
                 title="Transcriber"
@@ -130,6 +134,7 @@ export function AssistantEditor({
                 {a.systemPrompt.length.toLocaleString()} / 16,000 characters
               </p>
             </section>
+            <PersonalityPacks value={a} onChange={onChange} />
             <section className="assistant-card">
               <label>
                 First message mode

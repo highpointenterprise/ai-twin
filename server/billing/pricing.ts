@@ -6,6 +6,7 @@ export interface ModelRates {
   audioInput?: number; audioCachedInput?: number; audioOutput?: number;
 }
 export interface Rates {
+  live?: Record<string, { activePerMinute: number; pausedPerMinute: number }>;
   deepgram: Record<string, number>; // USD per audio minute
   elevenlabs: Record<string, number>; // USD per 1k chars
   openai: Record<string, ModelRates>;
@@ -24,6 +25,7 @@ export interface Rates {
   };
 }
 export const defaultRates: Rates = {
+  live: { "gpt-live-1": { activePerMinute: 0.05, pausedPerMinute: 0.02 }, "gpt-live-1.1": { activePerMinute: 0.05, pausedPerMinute: 0.02 } },
   deepgram: { "flux-general-en": 0.0065, "flux-general-multi": 0.0078 },
   elevenlabs: { eleven_flash_v2_5: 0.04, eleven_turbo_v2_5: 0.04, eleven_multilingual_v2: 0.08 },
   openai: {
@@ -43,6 +45,7 @@ export const defaultRates: Rates = {
 const rate = z.number().finite().nonnegative();
 const modelRatesSchema = z.object({ input: rate, cachedInput: rate, output: rate, audioInput: rate.optional(), audioCachedInput: rate.optional(), audioOutput: rate.optional() }).strict();
 export const ratesSchema = z.object({
+  live: z.record(z.string(), z.object({ activePerMinute: rate, pausedPerMinute: rate }).strict()).optional(),
   api: z.record(z.string(), rate).optional(), elevenlabsCreditUsd: rate.optional(), elevenlabsCreditsPerCharacter: z.record(z.string(), rate).optional(),
   deepgram: z.record(z.string(), rate), elevenlabs: z.record(z.string(), rate), openai: z.record(z.string(), modelRatesSchema), models: z.record(z.string(), modelRatesSchema).optional(),
   twilio: z.object({ inboundLocalPerMin: rate, inboundTollFreePerMin: rate, outboundPerMin: rate, mediaStreamsPerMin: rate, amdPerCall: rate, recordingPerMin: rate.optional(), conferencePerParticipantMin: rate.optional() }).strict(),

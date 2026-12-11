@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { finishSignup } from "./auth-helpers";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -159,6 +160,29 @@ test(
       await page.getByLabel("ElevenLabs USD per credit").inputValue(),
       "0.0002",
     );
+    const rows = [
+      { sid: "classic-call", agentId: "a", voiceMode: "classic", direction: "outbound", from: "+15555550100", to: "+15555550101", status: "completed", updatedAt: Date.now() },
+      { sid: "live-call", agentId: "a", voiceMode: "live", direction: "outbound", from: "+15555550100", to: "+15555550102", status: "completed", updatedAt: Date.now() },
+    ];
+    await page.route("**/api/backend/calls?*", route => {
+      const mode = new URL(route.request().url()).searchParams.get("voiceMode");
+      return route.fulfill({ json: mode ? rows.filter(r => r.voiceMode === mode) : rows });
+    });
+    await page.route("**/api/backend/call-cost-summary?*", route => route.fulfill({ json: {
+      calls: new URL(route.request().url()).searchParams.has("voiceMode") ? 1 : 2,
+      knownSubtotalUsd: 0, pendingCalls: 1, incompleteCalls: 0,
+    } }));
+    await page.goto(`${base}/dashboard?view=calls`);
+    await page.getByText(/2 matching calls/).waitFor();
+    await page.getByLabel("Filter voice mode", { exact: true }).selectOption("live");
+    await page.getByText(/1 matching calls/).waitFor();
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Export matching costs CSV" }).click();
+    const file = await (await download).path(); assert.ok(file);
+    const csv = await readFile(file, "utf8");
+    assert.ok(csv.includes('"live-call"'));
+    assert.ok(!csv.includes('"classic-call"'));
+    assert.ok(csv.includes('"pending"'));
     assert.deepEqual(errors, []);
   },
 );

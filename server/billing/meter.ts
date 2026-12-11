@@ -25,6 +25,8 @@ export class UsageMeter {
     this.changed();
     return source.subscribe((usage) => { this.included.set(source, usage); this.changed(); });
   }
+  voicemailPlaybacks = 0;
+  addVoicemailPlayback(): void { this.voicemailPlaybacks++; this.changed(); }
   readonly sttSeconds = new Map<string, number>();
   readonly ttsChars = new Map<string, number>();
   readonly llm = new Map<string, LlmUsageTotals>();
@@ -37,7 +39,7 @@ export class UsageMeter {
     this.changed();
     return id;
   }
-  updateRequest(id: string, fields: Partial<Pick<ProviderUsageRequest, "providerRequestId" | "status" | "endedAt">>): void {
+  updateRequest(id: string, fields: Partial<Pick<ProviderUsageRequest, "providerRequestId" | "status" | "endedAt" | "activeSeconds" | "pausedSeconds" | "usageFinal" | "reportedQuantity">>): void {
     const entry = this.providerRequests.get(id);
     if (entry) { Object.assign(entry, fields); this.changed(); }
   }
@@ -117,6 +119,7 @@ export class UsageMeter {
   }
   snapshot(): CallUsage {
     const own: CallUsage = {
+      ...(this.voicemailPlaybacks ? { voicemailPlaybacks: this.voicemailPlaybacks } : {}),
       requests: [...this.providerRequests.values()].map((entry) => ({ ...entry })),
       ...(this.mediaSeconds !== undefined ? { mediaSeconds: this.mediaSeconds } : {}),
       unmetered: [...this.unmetered.values()].map((entry) => ({ ...entry })),
@@ -130,6 +133,7 @@ export class UsageMeter {
   }
   restore(usage: CallUsage): void {
     this.mediaSeconds = usage.mediaSeconds;
+    this.voicemailPlaybacks = usage.voicemailPlaybacks ?? 0;
     this.requests.clear(); this.providerRequests.clear();
     for (const entry of usage.requests ?? []) this.providerRequests.set(entry.id, { ...entry });
     this.llm.clear(); this.sttSeconds.clear(); this.ttsChars.clear(); this.telephony.clear(); this.unmetered.clear();

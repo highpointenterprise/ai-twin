@@ -4,6 +4,7 @@ import {
   voicemailSchema,
 } from "../../lib/config";
 import { randomUUID } from "node:crypto";
+import type { HybridConversation } from "../voice/hybrid-contract";
 import type {
   ChatMessage,
   ConversationSession,
@@ -71,6 +72,7 @@ export class StandardSession implements ConversationSession {
   constructor(
     private readonly init: SessionInit,
     private readonly deps: EngineDeps,
+    private readonly hybrid?: HybridConversation,
   ) {
     init = {
       ...init,
@@ -149,6 +151,7 @@ export class StandardSession implements ConversationSession {
         {
           onSpeechStart: () => {
             if (this.dtmfHandoff || this.closed) return;
+            this.hybrid?.speechStart();
             this.lastTurnVoiceAt = undefined;
             init.trace.log("stt.speech_started");
             this.handling.speechStart();
@@ -168,6 +171,7 @@ export class StandardSession implements ConversationSession {
               return;
             }
             if (text.trim()) this.ringback.reset();
+            if (!this.handling.automated && shouldInterrupt(text, init.agent.stopSpeakingPlan)) this.hybrid?.interrupt();
             const decision = this.handling.observe(text, false);
             this.handleDecision(decision);
             if (
@@ -294,6 +298,105 @@ export class StandardSession implements ConversationSession {
       this.interrupt("audio-voice-threshold");
     this.transcriber?.sendAudio(chunk);
   }
+  injectRuntimeContext(text: string): void {
+    if (this.closed || !text.trim()) return;
+    if (text.length > 4000) throw new Error("Runtime context is too long.");
+    this.history.push({ role: "system", content: text });
+  }
+  async sendRuntimeDtmf(keys: string): Promise<void> {
+    if (this.closed || this.ending) throw new Error("Call is closed.");
+    if (!/^[0-9A-D*#wW]{1,32}$/.test(keys)) throw new Error("Invalid DTMF sequence.");
+    const tool = this.init.tools?.find(t => t.type === "dtmf");
+    if (!tool) throw new Error("No keypad tool is attached.");
+    await this.execute({ id: randomUUID(), name: tool.name, arguments: JSON.stringify({ keys }) }, new AbortController().signal);
+  }
+  get runtimeInputBufferAllowed(): boolean {
+    return !this.closed && !this.ending && !this.dtmfHandoff && !this.handling.automated && !this.output.active;
+  }
+  get runtimeConversationAllowed(): boolean {
+    return !this.closed && !this.ending && !this.dtmfHandoff && !this.handling.automated &&
+      this.handling.state === "human" && !this.output.active && !this.turn;
+  }
+  touchRuntimeAudio(): void { if (this.runtimeConversationAllowed) { this.exchangedWithHuman = true; this.armIdle(); } }
+  recordRuntimeSpeech(text: string): void {
+    if (!this.runtimeConversationAllowed || !text.trim()) return;
+    this.history.push({ role: "assistant", content: text });
+    this.trimHistory();
+    this.init.trace.say("agent", text);
+    this.armIdle();
+  }
+  async delegateRuntime(signal: AbortSignal): Promise<string> {
+    if (!this.runtimeConversationAllowed) return "";
+    const caller = this.history.findLast(m => m.role === "user")?.content ?? "";
+    const attached = this.init.tools ?? [];
+    const restrict = this.init.direction === "outbound" && !allowsOutboundTransfer(caller, this.lastAgentText(), this.exchangedWithHuman);
+    const tools = restrict ? attached.filter(t => t.type !== "transferCall") : attached;
+    const definitions = modelTools(tools);
+    const aliases = new Map<string, string>();
+    for (const [type, name] of [["dtmf", "send_dtmf"], ["transferCall", "transfer_call"]] as const) {
+      const matches = tools.filter(t => t.type === type);
+      if (matches.length === 1 && !definitions.some(d => d.name === name && d.name !== matches[0].name)) {
+        const definition = definitions.find(d => d.name === matches[0].name);
+        if (definition) { aliases.set(name, matches[0].name); definition.name = name; }
+      }
+    }
+    if (!definitions.some(d => d.name === "end_call")) definitions.push({ name: "end_call", description: "End the human conversation when the caller is finished or requests it.", parameters: { type: "object", properties: {}, additionalProperties: false } });
+    if (this.init.agent.voicemailDetection.enabled && !definitions.some(d => d.name === "leave_voicemail")) definitions.push({ name: "leave_voicemail", description: "Request the configured voicemail message. Only permitted after application-confirmed mailbox readiness; never use this to force classification or supply custom speech.", parameters: { type: "object", properties: {}, additionalProperties: false } });
+    for (let round = 0; round < 6; round++) {
+      signal.throwIfAborted();
+      if (!this.runtimeConversationAllowed) return "";
+      let text = "";
+      const calls: ToolCall[] = [];
+      for await (const delta of this.deps.model.stream({
+        model: this.init.agent.liveConfig.backendModel, temperature: this.init.agent.temperature,
+        messages: [{ role: "system", content: this.systemContent("", tools) }, ...this.history],
+        tools: definitions, trace: this.init.trace,
+      }, signal)) {
+        signal.throwIfAborted();
+        if (delta.type === "text") text += delta.text;
+        else calls.push(delta.call);
+      }
+      if (!calls.length) {
+        const route = phraseTransfer(tools, text);
+        if (!route) return text;
+        this.hybrid?.pause(false);
+        await this.speak(route.spoken, signal, false, 0);
+        const call: ToolCall = { id: randomUUID(), name: route.tool.name, arguments: JSON.stringify({ destinationId: route.destinationId }) };
+        this.history.push({ role: "assistant", content: "", toolCalls: [call] });
+        await this.execute(call, signal, true, route.tool.id);
+        return "";
+      }
+      this.history.push({ role: "assistant", content: text, toolCalls: calls });
+      for (const call of calls) {
+        signal.throwIfAborted();
+        if (!this.runtimeConversationAllowed) return "";
+        if (call.name === "end_call" && !attached.some(t => t.name === "end_call")) {
+          const args = JSON.parse(call.arguments);
+          if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length) throw new Error("Invalid end_call arguments.");
+          this.hybrid?.pause(); await this.end("assistant-ended-call"); return "";
+        }
+        if (call.name === "leave_voicemail" && !attached.some(t => t.name === "leave_voicemail")) {
+          const args = JSON.parse(call.arguments);
+          if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length) throw new Error("Invalid leave_voicemail arguments.");
+          if (!this.init.agent.voicemailDetection.enabled || this.handling.state !== "voicemail-speaking") {
+            this.history.push({ role: "tool", toolCallId: call.id, content: JSON.stringify({ error: "Mailbox readiness is not confirmed. The application controls voicemail detection and fixed-message delivery." }) });
+            continue;
+          }
+          this.hybrid?.pause(false);
+          await this.leaveVoicemail(signal); return "";
+        }
+        const name = aliases.get(call.name) ?? call.name;
+        if (!tools.some(t => t.name === name)) throw new Error("Tool is unavailable in this call state.");
+        const tool = tools.find(t => t.name === name)!;
+        if (tool.type === "transferCall" || tool.type === "dtmf") this.hybrid?.pause(false);
+        const result = await this.execute({ ...call, name }, signal);
+        if (result.terminal || result.waitForUser) return "";
+      }
+      this.trimHistory();
+    }
+    throw new Error("Live delegation tool round limit reached.");
+  }
+  async endRuntimeCall(reason: string): Promise<void> { await this.end(reason); }
   handleMark(name: string): void {
     this.output.mark(name);
   }
@@ -306,6 +409,7 @@ export class StandardSession implements ConversationSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.hybrid?.close();
     clearTimeout(this.idleTimer);
     clearTimeout(this.durationTimer);
     clearInterval(this.handlingTimer);
@@ -384,6 +488,7 @@ export class StandardSession implements ConversationSession {
   }
 
   private maybeSpeculate(text: string): void {
+    if (this.hybrid) return;
     const draft = text.trim();
     const blocker = this.speculationBlocker(draft);
     if (blocker) {
@@ -486,6 +591,13 @@ export class StandardSession implements ConversationSession {
 
   private commit(text: string, lastVoicedAt?: number): void {
     if (this.closed || this.ending) return;
+    if (this.hybrid) {
+      this.history.push({ role: "user", content: text });
+      this.trimHistory();
+      this.hybrid.human(text);
+      this.armIdle();
+      return;
+    }
     const speculation = this.speculation;
     if (
       speculation &&
@@ -516,6 +628,7 @@ export class StandardSession implements ConversationSession {
     text = decision.text ?? "",
   ): void {
     if (this.closed || this.ending || this.dtmfHandoff || decision.action === "none") return;
+    if (this.handling.automated) this.hybrid?.pause();
     if (this.handling.screeningEncountered)
       this.deps.onScreening?.(this.init.callSid);
     if (decision.action === "listen") {
@@ -545,11 +658,7 @@ export class StandardSession implements ConversationSession {
       }, true);
     } else if (decision.action === "leave-message") {
       this.menuPending = false;
-      this.run(async (signal) => {
-        await this.voicemailMessage(signal);
-        signal.throwIfAborted();
-        await this.end("voicemail");
-      });
+      this.run(signal => this.leaveVoicemail(signal));
     } else if (decision.action === "retry-recording" && decision.digit) {
       const keypad = this.init.tools?.find(tool => tool.type === "dtmf");
       if (!keypad) return;
@@ -647,13 +756,23 @@ export class StandardSession implements ConversationSession {
       });
   }
 
+  private async leaveVoicemail(signal: AbortSignal): Promise<void> {
+    if (this.handling.state !== "voicemail-speaking") throw new Error("Mailbox readiness is not confirmed.");
+    await this.voicemailMessage(signal);
+    signal.throwIfAborted();
+    await this.end("voicemail");
+  }
+
   private async voicemailMessage(signal: AbortSignal) {
     const message = this.init.agent.voicemailDetection.message;
     this.init.trace.log("voicemail.message_requested", { characters: message.length });
     try {
       await this.speak(message, signal, true, 0);
       signal.throwIfAborted();
-      if (message.trim()) this.init.trace.log("voicemail.playback_acknowledged");
+      if (message.trim()) {
+        this.init.trace.usage.addVoicemailPlayback();
+        this.init.trace.log("voicemail.playback_acknowledged");
+      }
     } catch (error) {
       this.init.trace.log(signal.aborted ? "voicemail.message_interrupted" : "voicemail.playback_failed");
       throw error;

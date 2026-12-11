@@ -1,3 +1,5 @@
+import { callCostFiltersSchema } from "../billing/call-filters";
+import { liveSettings } from "../voice/settings";
 import { ApiError } from "../api/v1/http/errors";
 import { healthHandler } from "../runtime/health";
 import { renderCallAgent } from "../calls/variables";
@@ -211,6 +213,7 @@ export const createAdminApp = (
   app.get("/health", healthHandler(d.health ?? (async () => ({ status: "ok", checks: {} }))));
   app.use("/api/v1/auth", auth.router);
   app.use(auth.requireUser);
+  app.get("/api/live/settings", (_req, res) => res.set("Cache-Control", "private, max-age=300").json(liveSettings()));
   app.use(express.json({ limit: "128kb" }));
   app.use(requestLog(traces, "admin"));
   app.use((req, res, next) => {
@@ -517,6 +520,10 @@ export const createAdminApp = (
       }
     }),
   );
+  app.get("/api/call-cost-summary", handle(async (req, res) => {
+    if (!d.calls) return res.status(503).json({ error: "Durable call reporting is unavailable." });
+    return res.json(await d.calls.costTotals(callCostFiltersSchema.parse(req.query)));
+  }));
   app.get("/api/call-queue", handle(async (_req, res) => res.json(await d.queueStatus?.() ?? { queued: 0, active: 0, limit: env.MAX_CONCURRENT_CALLS })));
   app.get(
     "/api/calls",
@@ -526,7 +533,7 @@ export const createAdminApp = (
         .object({
           limit: z.coerce.number().int().min(1).max(100).default(50),
           cursor: z.string().optional(),
-          assistantId: z.string().optional(),
+          ...callCostFiltersSchema.shape,
         })
         .parse(req.query);
       const page = await d.calls.list({ ...query, dashboard: true });

@@ -1,0 +1,50 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { UsageMeter } from "../server/billing/meter";
+import { priceCall } from "../server/billing/cost";
+import { defaultRates, mergeRates } from "../server/billing/pricing";
+import { mergeUsage } from "../server/billing/merge-usage";
+import { callCostCsvRow, costCsvCell } from "../lib/call-cost-report";
+const facts = { direction: "outbound" as const, to: "+15555550100", durationSec: 0, amd: false };
+const hosting = { monthlyUsd: 0, expectedMinutesPerMonth: 1, egressUsdPerGb: 0, configured: true };
+test("Live billing uses provider seconds with separate backend tokens and no minute rounding", () => {
+ const usage = new UsageMeter();
+ const id = usage.startRequest("openai", "gpt-live-1.1", "live", "seconds");
+ usage.addRequestUnits(id, 61); usage.updateRequest(id, { reportedQuantity: 61, activeSeconds: 51, pausedSeconds: 10, usageFinal: true, status: "completed" });
+ usage.addLlm("gpt-4.1", { promptTokens: 1000, completionTokens: 100, cachedTokens: 0 });
+ usage.addVoicemailPlayback();
+ const cost = priceCall(usage, facts, defaultRates, hosting);
+ assert.equal(cost.lines.find(l => l.item === "Live active session")?.usd, 0.0425);
+ assert.equal(cost.lines.find(l => l.item === "Live paused session")?.usd, 0.00333333);
+ assert.equal(cost.lines.find(l => l.item === "Voicemail playback")?.usd, 0);
+ assert.equal(cost.lines.filter(l => l.type === "model").length, 2);
+ assert.ok(cost.pricingVersion);
+ const restored = new UsageMeter(); restored.restore(mergeUsage([usage.snapshot()]));
+ assert.equal(priceCall(restored, facts, defaultRates, hosting).totalUsd, cost.totalUsd);
+ const changed = priceCall(usage, facts, mergeRates(defaultRates, { live: { "gpt-live-1.1": { activePerMinute: 0.1 } } }), hosting);
+ assert.notEqual(changed.pricingVersion, cost.pricingVersion);
+ assert.equal(changed.lines.find(l => l.item === "Live active session")?.usd, 0.085);
+});
+test("a disconnected or unpriced Live session is incomplete, not free or final", () => {
+ const usage = new UsageMeter();
+ const id = usage.startRequest("openai", "unknown-live", "live", "seconds");
+ usage.addRequestUnits(id, 7);
+ const cost = priceCall(usage, facts, defaultRates, hosting);
+ assert.equal(cost.status, "incomplete"); assert.equal(cost.lines[0].usd, null);
+ assert.ok(cost.warnings.some(w => w.includes("final provider usage")));
+});
+test("CSV protects spreadsheet formulas and distinguishes pending from zero", () => {
+ assert.equal(costCsvCell('=WEBSERVICE("bad")'), '"\'=WEBSERVICE(""bad"")"');
+ assert.equal(costCsvCell("+15555550100"), '"\'+15555550100"');
+ const row = callCostCsvRow({ sid: "test", agentId: "a", direction: "outbound", from: "+1", to: "+2", status: "completed", updatedAt: 0 });
+ assert.ok(row.includes('"pending","","","","",""'));
+});
+test("provider Live charges take precedence over configured duration rates", () => {
+ const usage = new UsageMeter();
+ const id = usage.startRequest("openai", "gpt-live-1.1", "live", "seconds");
+ usage.addRequestUnits(id, 60); usage.updateRequest(id, { usageFinal: true });
+ usage.providerRequests.get(id)!.usd = 0.031;
+ const cost = priceCall(usage, facts, defaultRates, hosting);
+ assert.equal(cost.lines.filter(l => l.type === "live").length, 1);
+ assert.equal(cost.reportedUsd, 0.031);
+});

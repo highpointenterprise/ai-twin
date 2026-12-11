@@ -18,9 +18,11 @@ export class UsageAccumulator {
   private readonly telephony = new Map<string, TelephonyUsage>();
   private readonly unmetered = new Map<string, NonNullable<CallUsage["unmetered"]>[number]>();
   private receivedBytes = 0;
+  private voicemailPlaybacks = 0;
   private mediaSeconds?: number;
   private sentBytes = 0;
   add(usage: CallUsage): void {
+    this.voicemailPlaybacks += count(usage.voicemailPlaybacks);
     if (usage.mediaSeconds !== undefined) this.mediaSeconds = (this.mediaSeconds ?? 0) + count(usage.mediaSeconds);
     for (const entry of usage.requests ?? []) {
       const prior = this.requests.get(entry.id);
@@ -61,6 +63,7 @@ export class UsageAccumulator {
   snapshot(): CallUsage {
     return {
       requests: [...this.requests.values()],
+      ...(this.voicemailPlaybacks ? { voicemailPlaybacks: this.voicemailPlaybacks } : {}),
       ...(this.mediaSeconds !== undefined ? { mediaSeconds: this.mediaSeconds } : {}),
       llm: [...this.llm.values()].map(item => ({ ...item })),
       transcriber: [...this.transcriber.values()].map(item => ({ ...item })),

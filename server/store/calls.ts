@@ -84,7 +84,7 @@ export class CallRegistry {
   create(record: NewCall): CallRecord {
     const existing = this.calls.get(record.sid);
     if (existing) return existing;
-    const created: CallRecord = { ...record, updatedAt: Date.now() };
+    const created: CallRecord = { ...record, voiceMode: record.assistant?.voiceMode ?? "classic", updatedAt: Date.now() };
     this.calls.set(created.sid, created);
     const snapshot = structuredClone(created);
     if (this.repository) this.pending.enqueue(async () => this.repository!.create(snapshot));

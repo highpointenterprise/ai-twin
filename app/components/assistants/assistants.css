@@ -389,3 +389,10 @@
   margin-left: auto;
   color: var(--muted-text);
 }
+
+.personality-packs { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px; }
+.personality-pack { border:1px solid var(--border,#39414b);border-radius:8px;padding:12px;font-size:.85rem; }
+.personality-pack[data-selected="true"] { border-color:#10b981; }
+.personality-pack .personality-choice { display:flex;flex-direction:row;align-items:center;gap:10px; }
+.personality-choice input[type="checkbox"] { width:18px;height:18px;accent-color:#10b981; }
+.personality-pack p { margin:8px 0; }

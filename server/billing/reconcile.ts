@@ -52,6 +52,8 @@ export async function reconcileCallCost(input: {
   } catch {
     retryReasons.push("Provider usage lookup failed.");
   }
+  if ([...meter.providerRequests.values()].some(request => request.kind === "live" && !request.usageFinal && request.status === "started"))
+    retryReasons.push("Live final session usage is pending.");
   const cost = priceCall(meter, {
     callSid: record.sid, direction: record.direction, to: record.to, durationSec, amd: input.amd,
     ...(record.recordingDurationSec !== undefined || record.artifact?.recording ? {

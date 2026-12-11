@@ -8,6 +8,7 @@ import type {
 } from "../../lib/types";
 import { api } from "./api";
 import { callOutcome } from "../../lib/call-outcomes";
+import { CallCostFilters } from "./call-cost-filters";
 import { CallExport } from "./call-export";
 import { CallRecordings } from "./call-recordings";
 import { CallServerEvents } from "./call-server-events";
@@ -37,6 +38,7 @@ export function CallsPanel({
   const [queuedNotice, setQueuedNotice] = useState("");
   const [calls, setCalls] = useState<CallRecord[]>([]),
     [selected, setSelected] = useState("");
+  const [costQuery, setCostQuery] = useState("");
   const [cursor, setCursor] = useState("");
   const [previousPages, setPreviousPages] = useState<string[]>([]);
   const [nextCursor, setNextCursor] = useState("");
@@ -91,7 +93,7 @@ export function CallsPanel({
       loading = true;
       try {
         const response = await fetch(
-          `/api/backend/calls?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+          `/api/backend/calls?limit=50&${costQuery}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
         );
         if (!response.ok) throw new Error("Cannot load call history.");
         const c = (await response.json()) as CallRecord[];
@@ -120,7 +122,7 @@ export function CallsPanel({
       disposed = true;
       clearInterval(timer);
     };
-  }, [selected, onError, cursor]);
+  }, [selected, onError, cursor, costQuery]);
   const start = async () => {
     setBusy(true);
     try {
@@ -214,6 +216,7 @@ export function CallsPanel({
       </section>
       <section>
         <h3>Inbound & outbound history</h3>
+        <CallCostFilters agents={agents} query={costQuery} onChange={query => { setCostQuery(query); setCursor(""); setPreviousPages([]); setNextCursor(""); }} />
         {!calls.length ? (
           <p className="empty">
             Your calls will appear here with status, transcript, and tool
@@ -224,7 +227,7 @@ export function CallsPanel({
             <table>
               <thead>
                 <tr>
-                  <th>Direction</th>
+                  <th>Direction</th><th>Requested mode</th>
                   <th>Customer</th>
                   <th>Status</th>
                   <th>Outcome</th>
@@ -248,6 +251,7 @@ export function CallsPanel({
                         {c.parentCallSid ? "Consultation" : c.direction}
                       </button>
                     </td>
+                    <td>{c.voiceMode === "live" ? "Live" : "Classic"}</td>
                     <td>{c.direction === "outbound" ? c.to : c.from}</td>
                     <td>{c.status}</td>
                     <td title={callOutcome(c)?.reason}>
@@ -485,7 +489,7 @@ function CallCostDetails({ cost }: { cost: CallCost }) {
           Model {money(cost.costBreakdown.llm)} · Transcriber{" "}
           {money(cost.costBreakdown.stt)} · Voice{" "}
           {money(cost.costBreakdown.tts)} · Telephony{" "}
-          {money(cost.costBreakdown.transport)} · Hosting{" "}
+          {money(cost.costBreakdown.transport)} · Live {money(cost.costBreakdown.live ?? 0)} · Hosting{" "}
           {money(cost.costBreakdown.hosting)}
         </p>
       )}

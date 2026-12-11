@@ -59,6 +59,20 @@ export function priceCall(usage: UsageMeter, facts: CallFacts, rates: Rates, hos
   }
   const requests = [...usage.providerRequests.values()];
   for (const request of requests) {
+    if (request.kind === "live") {
+      if (request.usd !== undefined) {
+        add({ provider: request.provider, type: "live", model: request.model, item: "Live provider charge", quantity: (request.reportedQuantity ?? request.quantity) / 60, unit: "min", usd: request.usd, source: "provider" });
+        continue;
+      }
+      const rate = rates.live?.[request.model];
+      const active = request.activeSeconds ?? request.quantity;
+      const paused = request.pausedSeconds ?? 0;
+      if (!request.usageFinal) warnings.push(`Live session ${request.id}: final provider usage is pending; the known subtotal may increase.`);
+      add({ provider: request.provider, type: "live", model: request.model, item: "Live active session", quantity: active / 60, unit: "min", rate: rate?.activePerMinute,
+        basis: request.reportedQuantity !== undefined ? "measured-usage" : "estimated-usage", note: "Cumulative provider seconds, priced per second. Backend tokens and telephony are separate." });
+      if (paused > 0) add({ provider: request.provider, type: "live", model: request.model, item: "Live paused session", quantity: paused / 60, unit: "min", rate: rate?.pausedPerMinute, basis: "measured-usage" });
+      continue;
+    }
     if (request.quantity <= 0) continue;
     const common = { provider: request.provider, model: request.model, type: request.kind };
     if (request.usd !== undefined) {
@@ -123,6 +137,7 @@ export function priceCall(usage: UsageMeter, facts: CallFacts, rates: Rates, hos
   if (hosting.egressUsdPerGb > 0)
     add({ provider: "hosting", type: "hosting", item: "Data transfer out", quantity: usage.netOutBytes / 1024 ** 3, unit: "GB", rate: hosting.egressUsdPerGb });
 
+  if (usage.voicemailPlaybacks) add({ provider: "classic", type: "voice", item: "Voicemail playback", quantity: usage.voicemailPlaybacks, unit: "acknowledged playbacks", usd: 0, basis: "measured-usage", note: "Informational line: synthesis and telephone usage are included in their own lines, not charged twice." });
   const sum = (p: (l: CostLine) => boolean) => round(lines.filter(p).reduce((s, l) => s + (l.usd ?? 0), 0));
   const servicesUsd = sum((l) => l.provider !== "hosting");
   const hostingUsd = sum((l) => l.provider === "hosting");
@@ -130,7 +145,7 @@ export function priceCall(usage: UsageMeter, facts: CallFacts, rates: Rates, hos
   const snapshot = usage.snapshot();
   const llmSum = (key: "prompt" | "completion" | "cached" | "inputAudio" | "outputAudio") => snapshot.llm.reduce((total, item) => total + item[key], 0);
   for (const entry of snapshot.unmetered ?? []) warnings.push(`${entry.provider} ${entry.model}: ${entry.reason}`);
-  const incomplete = lines.some((l) => l.usd === null) || !!snapshot.unmetered?.length;
+  const incomplete = requests.some(r => r.kind === "live" && !r.usageFinal) || lines.some((l) => l.usd === null) || !!snapshot.unmetered?.length;
   const estimated = incomplete || lines.some((l) => l.estimated) || snapshot.llm.some((l) => l.estimatedRequests > 0);
   return {
     currency: "USD", durationSec, durationMinutes: round(durationSec / 60), lines, servicesUsd, hostingUsd, totalUsd,
@@ -140,6 +155,7 @@ export function priceCall(usage: UsageMeter, facts: CallFacts, rates: Rates, hos
     calculatedAt: new Date().toISOString(), pricingVersion: createHash("sha256").update(JSON.stringify({ rates, hosting })).digest("hex").slice(0, 16),
     usage: snapshot,
     costBreakdown: {
+      ...(requests.some(r => r.kind === "live") ? { live: sum(l => l.type === "live") } : {}),
       llm: sum((l) => l.type === "model"), stt: sum((l) => l.type === "transcriber"), tts: sum((l) => l.type === "voice"),
       transport: sum((l) => l.type === "transport"), hosting: hostingUsd, total: totalUsd,
       llmPromptTokens: llmSum("prompt"), llmCompletionTokens: llmSum("completion"), llmCachedPromptTokens: llmSum("cached"),

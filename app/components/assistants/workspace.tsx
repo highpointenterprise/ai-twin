@@ -73,7 +73,7 @@ export function AssistantsWorkspace({
               className="assistant-list-item"
               onClick={() => state.select(agent)}
             >
-              <strong>{agent.name}</strong>
+              <strong>{agent.name} <small>{agent.voiceMode === "live" ? "Live" : "Classic"}</small></strong>
               <small>
                 {agent.transcriber.model === "flux-general-multi"
                   ? "Flux Multilingual"

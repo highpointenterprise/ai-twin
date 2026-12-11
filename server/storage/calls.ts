@@ -1,3 +1,5 @@
+import { callCostFilter } from "../billing/call-filters";
+import type { CallCostTotals } from "../../lib/call-cost-report";
 import { PricingPolicies } from "../billing/policy";
 import { env } from "../../lib/env";
 import { createHash, randomUUID } from "node:crypto";
@@ -37,7 +39,7 @@ interface TranscriptDocument { _id: string; callId: string; at: number; role: Tr
 interface UsageDocument { _id: string; callId: string; revision: number; usage: unknown; updatedAt: Date }
 interface UsageSegmentDocument { _id: string; callId: string; producerId: string; revision: number; usage: CallUsage; updatedAt: Date }
 interface CostDocument { userId?: string; assistantId?: string; phoneNumber?: string; phoneNumberId?: string | null; parentCallId?: string | null; occurredAt?: Date; _id: string; callId: string; cost: CallCost; updatedAt: Date; storageRevision?: number }
-export interface CallListOptions { limit?: number; cursor?: string; assistantId?: string; status?: CallStatus; dashboard?: boolean }
+export interface CallListOptions { limit?: number; cursor?: string; assistantId?: string; status?: CallStatus; voiceMode?: "classic" | "live"; costStatus?: "pending" | "incomplete" | "estimated" | "final"; from?: string; to?: string; dashboard?: boolean }
 export interface TraceOptions { limit?: number; eventsCursor?: string; transcriptCursor?: string }
 export interface StoredTrace extends CallTraceView {
   pagination: { eventsNextCursor: string | null; transcriptNextCursor: string | null };
@@ -111,6 +113,7 @@ export class MongoCallRepository {
       phoneNumberId: phone?.id ?? null,
       ...(this.accountSid?.() ? { twilioAccountSid: this.accountSid() } : {}),
       ...record,
+      voiceMode: record.voiceMode ?? record.assistant?.voiceMode ?? "classic",
       ...(env.WORKSPACE_USER_ID ? { userId: env.WORKSPACE_USER_ID } : {}),
       id: record.sid,
       assistantId: record.agentId,
@@ -131,9 +134,7 @@ export class MongoCallRepository {
   }
   async list(options: CallListOptions = {}): Promise<{ items: StoredCall[]; nextCursor: string | null }> {
     const limit = limitTo(options.limit, 200);
-    const filter: Filter<StoredCall & { _id: string }> = {};
-    if (options.assistantId) filter.assistantId = options.assistantId;
-    if (options.status) filter.status = options.status;
+    const filter: Filter<StoredCall & { _id: string }> = callCostFilter(options);
     if (options.cursor) {
       const [at, sid] = decodeCursor(options.cursor);
       if (typeof at !== "string") throw new Error("Invalid call cursor.");
@@ -144,6 +145,16 @@ export class MongoCallRepository {
     const items = result.slice(0, limit);
     const last = items.at(-1);
     return { items, nextCursor: result.length > limit && last ? cursor(last.createdAt, last.sid) : null };
+  }
+  async costTotals(options: CallListOptions): Promise<CallCostTotals> {
+    const rows = await this.calls.aggregate<CallCostTotals>([
+      { $match: callCostFilter(options) },
+      { $group: { _id: null, calls: { $sum: 1 }, knownSubtotalUsd: { $sum: { $ifNull: ["$cost.totalUsd", 0] } },
+        pendingCalls: { $sum: { $cond: [{ $eq: [{ $ifNull: ["$cost", null] }, null] }, 1, 0] } },
+        incompleteCalls: { $sum: { $cond: [{ $eq: ["$cost.status", "incomplete"] }, 1, 0] } } } },
+      { $project: { _id: 0 } },
+    ], { maxTimeMS: 5000 }).toArray();
+    return rows[0] ?? { calls: 0, knownSubtotalUsd: 0, pendingCalls: 0, incompleteCalls: 0 };
   }
   async findMany(filter: Filter<Document>, limit: number): Promise<StoredCall[]> {
     if (limit < 1) return [];
