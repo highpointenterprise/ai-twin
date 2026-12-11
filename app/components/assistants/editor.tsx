@@ -79,8 +79,8 @@ export function AssistantEditor({
         {view === "Assistant" ? (
           <>
             <LiveSettings value={a} onChange={onChange} />
-            {a.voiceMode === "live" && <p>Classic settings below are retained for call detection and deterministic speech.</p>}
-            <div className="assistant-summaries">
+
+            {a.voiceMode !== "live" && <div className="assistant-summaries">
               <SummaryCard
                 title="Transcriber"
                 value={
@@ -103,7 +103,7 @@ export function AssistantEditor({
                 detail={`ElevenLabs · ${a.voice.model.replaceAll("_", " ")}`}
                 onEdit={() => setPanel("Voice")}
               />
-            </div>
+            </div>}
             <section className="assistant-card">
               <label>
                 Assistant name
@@ -116,6 +116,7 @@ export function AssistantEditor({
                 />
               </label>
             </section>
+            {a.voiceMode !== "live" && <>
             <section className="assistant-card">
               <label>
                 System prompt
@@ -134,8 +135,9 @@ export function AssistantEditor({
                 {a.systemPrompt.length.toLocaleString()} / 16,000 characters
               </p>
             </section>
+            </>}
             <PersonalityPacks value={a} onChange={onChange} />
-            <section className="assistant-card">
+            {a.voiceMode !== "live" && <section className="assistant-card">
               <label>
                 First message mode
                 <select
@@ -179,7 +181,7 @@ export function AssistantEditor({
                     : "Generate the opening using the system prompt and call context."}
                 </p>
               )}
-            </section>
+            </section>}
           </>
         ) : (
           <div className="assistant-card">

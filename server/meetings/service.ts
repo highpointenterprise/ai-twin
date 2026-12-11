@@ -138,6 +138,7 @@ export class MeetingService {
     if (env.MEETING_TRANSPORT === "browser" && meetingLink(input.meetingUrl).platform !== "google_meet")
       throw new HttpError(422, "Zoom and Teams require managed meeting transport.");
     const agent = effectiveAssistant(config);
+    if (agent.voiceMode === "live") throw new HttpError(400, "Live voice mode currently supports telephone calls. Select a Classic assistant for meetings; Live assistants are never silently switched to Classic.");
     const tools = structuredClone(definitions).filter((t) => t.type === "function");
     const readiness = this.readiness(),
       missing = [...readiness.missing];

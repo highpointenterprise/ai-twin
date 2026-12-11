@@ -40,7 +40,7 @@ export interface CallServiceDependencies {
   objects: ObjectStore;
   queue: CallQueue;
   dispatcher: () => CallDispatcher;
-  readiness: () => Readiness;
+  readiness: (agent?: AgentConfig) => Readiness;
   defaultFrom?: string;
   accountSid?: () => string | undefined;
 }
@@ -184,7 +184,9 @@ export class CallService {
     const merged = Object.keys(overrides).length ? mergeAssistant(base.body, overrides) : base.body;
     const origin = await this.resolveOrigin(body.phoneNumberId, base.assistantId);
     const agent: AgentConfig = renderCallAgent(effectiveAssistant({ ...toAgentInput(merged), id: base.assistantId ?? id }), { ...builtinVariables(customer), email: customer.email, contactId: customer.externalId, toNumber: customer.number, ...variableValues, fromNumber: origin.number, callId: id });
-    if (!agent.voiceId) throw new ApiError(503, "Live calling is not configured: Assistant voice ID");
+    const configured = this.deps.readiness(agent);
+    if (configured.state === "misconfigured") throw new ApiError(503, configured.message);
+    if (agent.voiceMode !== "live" && !agent.voiceId) throw new ApiError(503, "Live calling is not configured: Assistant voice ID");
     const tools = await this.resolveTools(agent.toolIds);
     const now = Date.now();
     const earliest = body.schedulePlan ? Date.parse(body.schedulePlan.earliestAt) : now;

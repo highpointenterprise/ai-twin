@@ -321,3 +321,24 @@ test("provider forwards explicit keypad selection to the model API", async (t) =
   });
   assert.equal(request.parallel_tool_calls, false);
 });
+
+test("reasoning effort reaches the OpenAI request without changing Classic defaults", async (t) => {
+  const { createOpenAiModel } = await import("../server/providers/openai");
+  const prior = env.OPENAI_API_KEY;
+  env.OPENAI_API_KEY = "test-key";
+  t.after(() => { env.OPENAI_API_KEY = prior; });
+  const requests: any[] = [];
+  const model = createOpenAiModel(() => ({
+    chat: { completions: { create: async (input: any) => {
+      requests.push(input);
+      return (async function* () { yield { choices: [] }; })();
+    } } },
+  }) as any);
+  for (const [modelId, effort] of [["gpt-5", "low"], ["gpt-5", "auto"], ["gpt-4.1", "high"]] as const) {
+    for await (const _ of model.stream({ messages: [], model: modelId, temperature: 0.4, reasoningEffort: effort }, new AbortController().signal)) {}
+  }
+  assert.equal(requests[0].reasoning_effort, "low");
+  assert.equal(requests[1].reasoning_effort, env.OPENAI_REASONING_EFFORT);
+  assert.equal(requests[2].reasoning_effort, undefined);
+  assert.equal(requests[2].temperature, 0.4);
+});

@@ -109,6 +109,7 @@ const schema = z.object({
 export const env = schema.parse(process.env);
 export const missingCallConfiguration = (
   twilio?: TwilioCredentials,
+  voiceMode: "classic" | "live" = "classic",
 ): string[] => {
   const configured = {
     ...env,
@@ -126,7 +127,7 @@ export const missingCallConfiguration = (
     "OPENAI_API_KEY",
     "ELEVENLABS_API_KEY",
   ] as const;
-  const missing: string[] = names.filter((k) => !configured[k]);
+  const missing: string[] = names.filter((k) => !configured[k] && !(voiceMode === "live" && (k === "DEEPGRAM_API_KEY" || k === "ELEVENLABS_API_KEY")));
   if (
     configured.TWILIO_ACCOUNT_SID &&
     !/^AC[a-f0-9]{32}$/i.test(configured.TWILIO_ACCOUNT_SID)

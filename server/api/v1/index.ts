@@ -71,9 +71,9 @@ export const createApiV1 = async (deps: ApiV1Dependencies): Promise<ApiV1> => {
   ]);
 
   const queue = new CallQueue(deps.redis, `${env.REDIS_PREFIX}:{calls}`, `${env.GLOBAL_REDIS_PREFIX}:{calls}`);
-  const readiness = (): Readiness => {
+  const readiness = (agent?: import("../../../lib/types").AgentConfig): Readiness => {
     if (deps.twilioSettings.isUpdating) return { state: "updating" };
-    const missing = missingCallConfiguration(deps.twilioSettings.current());
+    const missing = missingCallConfiguration(deps.twilioSettings.current(), agent?.voiceMode ?? "live");
     return missing.length ? { state: "misconfigured", message: missing.join(", ") } : { state: "ready" };
   };
   const launcher = new CallLauncher({

@@ -9,11 +9,12 @@ const sampling = (
   route: ModelRoute,
   temperature: number,
   limit: number,
+  effort?: import("../core/ports").ModelRequest["reasoningEffort"],
 ): { temperature?: number; max_tokens?: number } =>
   (route.provider === "openai" && isReasoningModel(route.model)
     ? {
         max_completion_tokens: limit,
-        reasoning_effort: env.OPENAI_REASONING_EFFORT,
+        reasoning_effort: !effort || effort === "auto" ? env.OPENAI_REASONING_EFFORT : effort,
       }
     : { temperature, max_tokens: limit }) as unknown as {
     temperature?: number;
@@ -53,7 +54,7 @@ export const createOpenAiModel = (
     return created;
   };
   return {
-    async *stream({ messages, model: spec, temperature, tools, trace, toolChoice }, signal) {
+    async *stream({ messages, model: spec, temperature, tools, trace, toolChoice, reasoningEffort }, signal) {
       const route = resolveModel(spec);
       const model = spec;
       const stream = await client(route).chat.completions.create(
@@ -62,7 +63,7 @@ export const createOpenAiModel = (
           messages: convert(messages),
           stream: true,
           stream_options: { include_usage: true },
-          ...sampling(route, temperature, 600),
+          ...sampling(route, temperature, 600, reasoningEffort),
           ...(tools?.length
             ? {
                 tools: tools.map((t) => ({
@@ -146,12 +147,12 @@ export const createOpenAiModel = (
         }
       }
     },
-    complete: async ({ messages, model: spec, temperature, trace }) => {
+    complete: async ({ messages, model: spec, temperature, trace, reasoningEffort }) => {
       const route = resolveModel(spec);
       const r = await client(route).chat.completions.create({
         model: route.model,
         messages: convert(messages),
-        ...sampling(route, temperature, 500),
+        ...sampling(route, temperature, 500, reasoningEffort),
       }).catch((error) => {
         trace?.usage?.markMissing(route.provider, spec, "Model request failed before returning usage; any provider charge is unknown.");
         throw error;

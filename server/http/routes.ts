@@ -182,8 +182,8 @@ const capacity = (d: HttpDeps): boolean =>
   !!d.twilioSettings?.isUpdating ||
   (!d.callState &&
     d.pendingCalls + d.registry.activeCount >= env.MAX_CONCURRENT_CALLS);
-const missingConfiguration = (d: HttpDeps): string[] =>
-  missingCallConfiguration(d.twilioSettings?.current());
+const missingConfiguration = (d: HttpDeps, mode: "classic" | "live" = "classic"): string[] =>
+  missingCallConfiguration(d.twilioSettings?.current(), mode);
 const requireTwilioStable = (d: HttpDeps): void => {
   if (d.twilioSettings?.isUpdating)
     throw new HttpError(
@@ -191,10 +191,10 @@ const requireTwilioStable = (d: HttpDeps): void => {
       "Twilio credentials are being updated. Try again when the connection finishes.",
     );
 };
-const requireReady = (d: HttpDeps, voiceId: string): void => {
+const requireReady = (d: HttpDeps, agent: import("../../lib/types").AgentConfig): void => {
   requireTwilioStable(d);
-  const missing = missingConfiguration(d);
-  if (!voiceId) missing.push("Assistant voice ID");
+  const missing = missingConfiguration(d, agent.voiceMode);
+  if (agent.voiceMode !== "live" && !agent.voiceId) missing.push("Assistant voice ID");
   if (missing.length)
     throw new HttpError(
       503,
@@ -213,6 +213,14 @@ export const createAdminApp = (
   app.get("/health", healthHandler(d.health ?? (async () => ({ status: "ok", checks: {} }))));
   app.use("/api/v1/auth", auth.router);
   app.use(auth.requireUser);
+  app.get("/api/live/reasoner-models", handle(async (_req, res) => {
+    if (!env.OPENAI_API_KEY) throw new HttpError(503, "Configure the OpenAI API key to load model choices.");
+    const response = await fetch("https://api.openai.com/v1/models", { headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` }, signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new HttpError(503, "Cannot load available OpenAI models.");
+    const body = await response.json() as { data?: { id?: unknown }[] };
+    const models = (body.data ?? []).map(m => m.id).filter((id): id is string => typeof id === "string" && /^(gpt-|o[1-9])/.test(id) && !/audio|realtime|live|tts|transcrib|image|search/.test(id)).slice(0, 1000).sort();
+    res.json({ models });
+  }));
   app.get("/api/live/settings", (_req, res) => res.set("Cache-Control", "private, max-age=300").json(liveSettings()));
   app.use(express.json({ limit: "128kb" }));
   app.use(requestLog(traces, "admin"));
@@ -496,7 +504,7 @@ export const createAdminApp = (
       const agent = effectiveAssistant(
         await store.get(assignRequestSchema.parse(req.body).agentId),
       );
-      requireReady(d, agent.voiceId);
+      requireReady(d, agent);
       d.pendingCalls++;
       try {
         const n = (await telephony.listNumbers()).find(
@@ -547,7 +555,7 @@ export const createAdminApp = (
       if (d.enqueueCall) return res.status(202).json(await d.enqueueCall(callRequestSchema.parse(req.body), req.get("idempotency-key")));
       const input = callRequestSchema.parse(req.body),
         agent = renderCallAgent(effectiveAssistant(await store.get(input.agentId)), { toNumber: input.to, "customer.number": input.to, ...input.variables });
-      requireReady(d, agent.voiceId);
+      requireReady(d, agent);
       if (capacity(d))
         throw new HttpError(503, "Concurrent call limit reached.");
       if (d.callState) {
@@ -910,14 +918,14 @@ export const createPublicApp = (d: HttpDeps): Express => {
       const existingId = await contexts.idForSidAsync(b.CallSid);
       if (agent && existingId)
         return res.send(await stream(agent.id, existingId, b.CallSid));
-      const missing = missingConfiguration(d);
+      const missing = missingConfiguration(d, agent?.voiceMode);
       const reason = !agent
         ? "no-agent-assigned"
         : capacity(d)
           ? "capacity-or-credentials-update"
           : missing.length
             ? "configuration-missing"
-            : !agent.voiceId
+            : agent.voiceMode !== "live" && !agent.voiceId
               ? "voice-id-missing"
               : "";
       if (reason) {

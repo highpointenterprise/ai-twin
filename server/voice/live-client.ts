@@ -6,6 +6,7 @@ import { providerAgent } from "../providers/network";
 export interface LiveUsage { seconds: number; active_seconds?: number; paused_seconds?: number }
 export interface LiveEvents {
   audio(delta: string): void;
+  inputTranscript?(delta: string): void;
   transcript(delta: string): void;
   delegation(id: string): void;
   usage(usage: LiveUsage, final: boolean): void;
@@ -75,6 +76,7 @@ export class LiveClient {
             } else if (event.type === "error") this.fail("provider-error");
             else if (this.ready && !this.closing) {
               if (event.type === "session.output_audio.delta" && typeof event.delta === "string" && /^[A-Za-z0-9+/]*={0,2}$/.test(event.delta)) this.events.audio(event.delta);
+              if (event.type === "session.input_transcript.delta" && typeof event.delta === "string") this.events.inputTranscript?.(event.delta);
               if (event.type === "session.output_transcript.delta" && typeof event.delta === "string") this.events.transcript(event.delta);
               if (event.type === "session.delegation.created" && event.delegation?.target === "client" && typeof event.delegation.id === "string") this.events.delegation(event.delegation.id);
             }
@@ -90,10 +92,10 @@ export class LiveClient {
   }
   input(audio: string): void { this.send({ type: "session.input_audio.append", audio }); }
   commentary(content: string, delegationId: string | null): void {
-    this.send({ type: "session.commentary.append", content: boundedLiveText(content), delegation_id: delegationId });
+    for (const chunk of liveTextChunks(content)) this.send({ type: "session.commentary.append", content: chunk, delegation_id: delegationId });
   }
   context(content: string): void {
-    this.send({ type: "session.thinking.append", content: boundedLiveText(content), delegation_id: null });
+    for (const chunk of liveTextChunks(content)) this.send({ type: "session.thinking.append", content: chunk, delegation_id: null });
   }
   close(): void {
     if (this.closing) return;
@@ -137,4 +139,10 @@ export function boundedLiveText(text: string): string {
   let result = "", bytes = 0;
   for (const char of text) { bytes += Buffer.byteLength(char); if (bytes > 480) break; result += char; }
   return result;
+}
+
+export function liveTextChunks(text: string): string[] {
+  const chunks: string[] = []; let remaining = text;
+  while (remaining) { const chunk = boundedLiveText(remaining); chunks.push(chunk); remaining = remaining.slice(chunk.length); }
+  return chunks;
 }

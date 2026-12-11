@@ -23,7 +23,7 @@ export function renderCallAgent(agent: AgentConfig, supplied: Record<string, unk
     if (/\{\{|\}\}/.test(result)) throw badRequest(`Variable ${key} contains unresolved template syntax.`);
     return result;
   });
-  const rendered = { ...agent, systemPrompt: render(agent.systemPrompt), firstMessage: render(agent.firstMessage), voicemailDetection: { ...agent.voicemailDetection, message: render(agent.voicemailDetection.message) }, callScreening: { ...agent.callScreening, response: render(agent.callScreening.response) } };
+  const rendered = { ...agent, ...(agent.liveConfig ? { liveConfig: { ...agent.liveConfig, speakerPrompt: render(agent.liveConfig.speakerPrompt ?? ""), reasonerPrompt: render(agent.liveConfig.reasonerPrompt ?? "") } } : {}), systemPrompt: render(agent.systemPrompt), firstMessage: render(agent.firstMessage), voicemailDetection: { ...agent.voicemailDetection, message: render(agent.voicemailDetection.message) }, callScreening: { ...agent.callScreening, response: render(agent.callScreening.response) } };
   if (missing.size) throw badRequest(`Missing call variables: ${[...missing].sort().join(", ")}`);
   return { ...assistantSchema.parse(rendered), id: agent.id };
 }

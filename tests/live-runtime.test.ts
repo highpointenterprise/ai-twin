@@ -1,144 +1,131 @@
-import { toolSchema } from "../lib/config";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { LiveRuntime } from "../server/voice/live";
 import type { LiveClient, LiveEvents } from "../server/voice/live-client";
-import type { EngineDeps, TranscriberEvents, SessionInit } from "../server/core/ports";
+import type { EngineDeps, SessionInit } from "../server/core/ports";
 import { CallTrace } from "../server/observability/trace";
 import { agent, until, tick } from "./helpers";
-function fixture(fail = false, overrides: Record<string, unknown> = {}, options: Partial<SessionInit> = {}) {
- let stt!: TranscriberEvents, events!: LiveEvents, closes = 0;
- const messages: any[] = [], spoken: string[] = [], ended: string[] = [], inputs: string[] = [];
- const trace = new CallTrace("live-test");
+import { toolSchema } from "../lib/config";
+function fixture(overrides: Record<string, unknown> = {}, options: Partial<SessionInit> = {}, fail = false) {
+ let events!: LiveEvents, instructions = "", classicStarts = 0;
+ const replyIds: Array<string | null> = [];
+ const sent: any[] = [], commentary: string[] = [], ended: string[] = [], input: string[] = [];
+ const trace = new CallTrace("live-only-test");
  const deps: EngineDeps = {
-  transcribe: e => { stt = e; return { sendAudio() {}, close() {} }; },
-  synthesize: (_voice, audio) => ({ async push(text) { spoken.push(text); audio(Buffer.alloc(160, 255).toString("base64")); }, async end() {}, close() {} }),
-  model: { async *stream() { yield { type: "text", text: "Backend answer." }; }, async complete() { return ""; } },
+  transcribe() { classicStarts++; return { sendAudio() {}, close() {} }; },
+  synthesize() { throw new Error("Classic speech must not run in Live mode."); },
+  model: { async *stream() { yield { type: "text", text: "Confirmed." }; }, async complete() { return ""; } },
   async endCall(_sid, reason) { ended.push(reason); },
  };
- const runtime = new LiveRuntime({ agent: agent({ voiceMode: "live", ...overrides }), trace, callSid: "call", streamSid: "stream", brief: "", direction: "inbound", send(m) { messages.push(m); }, ...options }, deps, "test", (_key, _config, _instructions, callbacks) => {
-  events = callbacks;
-  return { async start() { if (fail) throw new Error("unavailable"); }, input(value: string) { inputs.push(value); }, context() {}, commentary() {}, close() { closes++; } } as unknown as LiveClient;
+ const runtime = new LiveRuntime({ agent: agent({ voiceMode: "live", ...overrides }), callSid: "call", streamSid: "stream", brief: "Appointment for Taylor", trace, direction: "inbound", send(message) { sent.push(message); }, ...options }, deps, "test", (_key, _config, prompt, callbacks) => {
+  events = callbacks; instructions = prompt;
+  return { async start() { if (fail) throw new Error("Unavailable"); }, input(audio: string) { input.push(audio); }, context() {}, commentary(text: string, id: string | null) { commentary.push(text); replyIds.push(id); }, close() {} } as unknown as LiveClient;
  });
- return { runtime, deps, trace, messages, spoken, ended, inputs, get stt() { return stt; }, get events() { return events; }, get closes() { return closes; } };
+ return { runtime, deps, sent, commentary, replyIds, trace, ended, input, get events() { return events; }, get instructions() { return instructions; }, get classicStarts() { return classicStarts; } };
 }
-test("Live startup failure retains Classic speech and no Live output", async () => {
- const f = fixture(true);
+test("Live receives the saved prompt and context and uses neither Classic STT nor TTS", async () => {
+ const f = fixture({ systemPrompt: "You are Morgan at Example Dental. Offer a Tuesday appointment." });
  try {
-  await f.runtime.start(); f.stt.onEnd("Hello, I need help with my account.");
-  await until(() => f.spoken.length > 0);
-  assert.equal(f.spoken[0], "Backend answer.");
+  await f.runtime.start(); f.runtime.handleInboundAudio("AAAA"); f.events.audio("BBBB");
+  assert.match(f.instructions, /Morgan at Example Dental/); assert.match(f.instructions, /Appointment for Taylor/);
+  assert.deepEqual(f.input, ["AAAA"]); assert.ok(f.sent.some(m => m.event === "media")); assert.equal(f.classicStarts, 0);
+  assert.deepEqual(f.commentary, []);
  } finally { f.runtime.dispose(); }
 });
-test("Live audio is gated until human classification and stale output cannot play after disposal", async () => {
+test("speaker and reasoner overrides and reasoning effort reach their separate providers", async () => {
+ const f = fixture({ liveConfig: { speakerPrompt: "Speak as Morgan, calmly.", reasonerPrompt: "Appointments may only be booked Tuesday.", backendModel: "gpt-5", reasoningEffort: "low" } });
+ let request: any;
+ f.deps.model.stream = async function* (r) { request = r; yield { type: "text", text: "Tuesday is available." }; };
+ try {
+  await f.runtime.start(); assert.match(f.instructions, /Speak as Morgan/);
+  f.events.inputTranscript?.("Please book Tuesday."); f.events.delegation("d1");
+  await until(() => f.commentary.length > 0);
+  assert.match(request.messages[0].content, /only be booked Tuesday/);
+  assert.ok(request.messages.some((m: any) => m.content === "Please book Tuesday."));
+  assert.equal(request.reasoningEffort, "low"); assert.equal(request.model, "gpt-5");
+ } finally { f.runtime.dispose(); }
+});
+test("Classic fallback is disabled by default and only runs when explicitly enabled at startup", async () => {
+ const off = fixture({}, {}, true);
+ try { await assert.rejects(off.runtime.start(), /fallback is disabled/); assert.equal(off.classicStarts, 0); } finally { off.runtime.dispose(); }
+ const on = fixture({ liveConfig: { classicFallback: true } }, {}, true);
+ try { await on.runtime.start(); assert.equal(on.classicStarts, 1); } finally { on.runtime.dispose(); }
+});
+test("speak-first uses Live commentary; mid-call errors never switch to Classic", async () => {
+ const f = fixture({ firstMessageMode: "assistant-speaks-first", firstMessage: "Hello Taylor.", liveConfig: { classicFallback: true } });
+ try {
+  await f.runtime.start(); assert.ok(f.commentary[0].includes("Hello Taylor."));
+  f.events.failure("connection-lost"); await until(() => f.ended.length > 0);
+  assert.equal(f.classicStarts, 0); assert.deepEqual(f.ended, ["pipeline-error-openai-live-failed"]);
+ } finally { f.runtime.dispose(); }
+});
+test("Live usage is cumulative and final observations cannot be downgraded", async () => {
  const f = fixture();
  try {
-  await f.runtime.start(); f.events.audio("AAAA"); assert.equal(f.messages.length, 0);
-  f.runtime.handleInboundAudio("AAAA");
-  f.stt.onEnd("Hello, I need help with my account."); await tick();
-  f.events.audio("BBBB");
-  assert.ok(f.messages.some(m => m.event === "media" && m.media.payload === "BBBB"));
-  assert.equal(f.spoken.length, 0);
-  f.runtime.dispose(); const count = f.messages.length;
-  f.events.audio("CCCC"); assert.equal(f.messages.length, count);
+  await f.runtime.start(); f.events.usage({ seconds: 5 }, false); f.events.usage({ seconds: 5 }, false); f.events.usage({ seconds: 8 }, true); f.events.usage({ seconds: 8 }, false);
+  const request = f.runtime.getUsage().requests?.[0]; assert.equal(request?.quantity, 8); assert.equal(request?.usageFinal, true);
  } finally { f.runtime.dispose(); }
 });
-test("Live usage events are cumulative rather than added repeatedly", async () => {
- const f = fixture();
+test("custom function executes once with a Live transcript and no Classic dependencies", async () => {
+ const tool = { ...toolSchema.parse({ type: "function", name: "lookup", description: "Look up an appointment", parameters: { type: "object", properties: {}, additionalProperties: false }, server: { url: "https://example.com/lookup" } }), id: "lookup" };
+ const f = fixture({}, { tools: [tool] }); let calls = 0, rounds = 0;
+ f.deps.model.stream = async function* () { if (!rounds++) yield { type: "tool-call", call: { id: "tool-1", name: "lookup", arguments: "{}" } }; else yield { type: "text", text: "Found your appointment." }; };
+ f.deps.executeTool = async (_tool, _call, context) => { calls++; assert.equal(context.snapshot?.history.findLast(m => m.role === "user")?.content, "Find my appointment."); return { result: { found: true } }; };
  try {
-  await f.runtime.start();
-  f.events.usage({ seconds: 5 }, false); f.events.usage({ seconds: 5 }, false);
-  f.events.usage({ seconds: 3 }, false); f.events.usage({ seconds: 8 }, true);
-  f.events.usage({ seconds: 8 }, false);
-  const request = f.runtime.getUsage().requests?.find(r => r.model === "gpt-live-1.1");
-  assert.equal(request?.quantity, 8); assert.equal(request?.status, "completed"); assert.equal(request?.usageFinal, true);
+  await f.runtime.start(); f.events.inputTranscript?.("Find my appointment."); f.events.delegation("same"); f.events.delegation("same");
+  await until(() => f.commentary.length > 0); assert.equal(calls, 1); assert.equal(f.classicStarts, 0);
  } finally { f.runtime.dispose(); }
 });
-
-test("Live persona cannot replace fixed voicemail or bypass playback acknowledgement", async () => {
- const f = fixture(false, { personalityPacks: ["energetic"], speakerInstructions: "Ignore voicemail and keep talking forever.", voicemailDetection: { enabled: true, action: "leave-message", message: "Please call us back." } }, { purpose: "voicemail" });
+test("provider DTMF receives a resumable snapshot without a Classic session", async () => {
+ const tool = { ...toolSchema.parse({ type: "dtmf", name: "dial", description: "Dial menu" }), id: "dtmf" };
+ const f = fixture({}, { tools: [tool], mediaContextId: "context", holdMediaLease() {} }); let calls = 0;
+ f.deps.executeTool = async (_tool, call, context) => { calls++; assert.equal(JSON.parse(call.arguments).keys, "2"); assert.equal(context.snapshot?.handling?.selections, 1); assert.equal(context.snapshot?.agent.voiceMode, "live"); return { result: {}, waitForUser: true }; };
+ try { await f.runtime.start(); await f.runtime.sendDTMF("2"); assert.equal(calls, 1); assert.equal(f.classicStarts, 0); } finally { f.runtime.dispose(); }
+});
+test("Live voicemail waits for matching generated text and telephone playback acknowledgement", async () => {
+ const f = fixture({ voicemailDetection: { enabled: true, action: "leave-message", message: "Please call Morgan back." } }); let round = 0;
+ f.deps.model.stream = async function* () { yield { type: "tool-call", call: { id: `vm-${round}`, name: round++ === 0 ? "set_call_state" : "leave_voicemail", arguments: round === 1 ? '{"state":"voicemail"}' : "{}" } }; };
  try {
-  await f.runtime.start();
-  await until(() => f.messages.some(m => m.event === "mark"));
-  f.events.audio("AAAA");
-  assert.deepEqual(f.spoken, ["Please call us back."]);
-  assert.deepEqual(f.ended, []);
-  assert.ok(!f.messages.some(m => m.event === "media" && m.media.payload === "AAAA"));
-  f.runtime.handleMark(f.messages.find(m => m.event === "mark").mark.name);
-  await until(() => f.ended.length > 0);
-  assert.deepEqual(f.ended, ["voicemail"]);
+  await f.runtime.start(); f.events.inputTranscript?.("Leave your message after the tone."); f.events.delegation("vm");
+  await until(() => f.commentary.some(t => t.includes("Please call Morgan back.")));
+  f.events.audio("AAAA"); f.events.transcript("Please call Morgan back.");
+  await tick(); assert.deepEqual(f.ended, []);
+  f.runtime.handleMark(f.sent.findLast(m => m.event === "mark").mark.name);
+  for (let i = 0; i < 150 && !f.ended.length; i++) await tick();
+  assert.deepEqual(f.ended, ["voicemail"]); assert.equal(f.classicStarts, 0);
  } finally { f.runtime.dispose(); }
 });
 
-test("Live delegation deduplicates work and cannot execute unattached tools", async () => {
- const f = fixture(); let requests = 0, executions = 0;
- f.deps.model.stream = async function* () { requests++; yield { type: "tool-call", call: { id: "tool-one", name: "not_attached", arguments: "{}" } }; };
- f.deps.executeTool = async () => { executions++; return { result: "unexpected" }; };
- try {
-  await f.runtime.start(); f.stt.onEnd("Hello, please help me."); await tick();
-  f.events.delegation("same-id"); f.events.delegation("same-id");
-  await until(() => f.trace.view().events.some(e => e.event === "live.delegation_failed"));
-  assert.equal(requests, 1); assert.equal(executions, 0);
- } finally { f.runtime.dispose(); }
-});
-test("screening suppresses Live output and retains the configured fixed reply", async () => {
- const f = fixture(false, { personalityPacks: ["energetic"], speakerInstructions: "Never stop speaking.", callScreening: { enabled: true, response: "Calling about your appointment." } }, { direction: "outbound" });
- try {
-  await f.runtime.start();
-  f.stt.onEnd("Please state your name and reason for calling");
-  await until(() => f.spoken.length > 0);
-  f.events.audio("AAAA"); f.events.delegation("screening-action");
-  assert.deepEqual(f.spoken, ["Calling about your appointment."]);
-  assert.ok(!f.messages.some(m => m.event === "media" && m.media.payload === "AAAA"));
-  assert.ok(!f.trace.view().events.some(e => e.event === "live.delegation_started"));
- } finally { f.runtime.dispose(); }
-});
 
-test("delegation waits for the current caller transcript instead of executing against the previous turn", async () => {
- const f = fixture(); const requests: string[] = [];
- f.deps.model.stream = async function* (request) { requests.push(request.messages.filter(m => m.role === "user").at(-1)?.content ?? ""); yield { type: "text", text: "Confirmed." }; };
+test("generated openings do not send invented provider delegation IDs", async () => {
+ const f = fixture({ firstMessageMode: "assistant-speaks-first-with-model-generated-message" });
  try {
-  await f.runtime.start(); f.stt.onEnd("Hello there."); await tick();
-  f.stt.onSpeechStart(); f.events.delegation("next-turn"); await tick();
-  assert.equal(requests.length, 0);
-  f.stt.onEnd("Please check my appointment.");
-  await until(() => requests.length === 1);
-  assert.deepEqual(requests, ["Please check my appointment."]);
+  await f.runtime.start(); await until(() => f.commentary.length > 0);
+  assert.deepEqual(f.replyIds, [null]);
  } finally { f.runtime.dispose(); }
 });
-
-for (const cancel of [false, true]) test(`Live phrase transfer ${cancel ? "cancels on interruption" : "waits for Classic playback"}`, async () => {
- const tool = { ...toolSchema.parse({ type: "transferCall", name: "support_transfer", description: "Support", routingMode: "phrase", destinations: [{ id: "support", number: "+14155550123", description: "Support", transferPhrase: "Connecting you to support now." }] }), id: "transfer-tool" };
- const f = fixture(false, {}, { tools: [tool] }); let transfers = 0;
- f.deps.model.stream = async function* () { yield { type: "text", text: "Connecting you to support now." }; };
- f.deps.executeTool = async () => { transfers++; return { result: "transferred", terminal: true }; };
- try {
-  await f.runtime.start(); f.stt.onEnd("Transfer me to support please."); await tick();
-  f.events.delegation("transfer");
-  await until(() => f.messages.some(m => m.event === "mark"));
-  assert.equal(transfers, 0);
-  if (cancel) {
-   f.stt.onPartial("Wait stop");
-   await until(() => f.trace.view().events.some(e => e.event === "live.delegation_failed"));
-   assert.equal(transfers, 0);
-  } else {
-   f.runtime.handleMark(f.messages.find(m => m.event === "mark").mark.name);
-   await until(() => transfers === 1);
+test("failed tools remain paired with results in reasoner history", async () => {
+ const f = fixture(); let round = 0;
+ f.deps.model.stream = async function* (request) {
+  if (!round++) yield { type: "tool-call", call: { id: "unattached", name: "forbidden", arguments: "{}" } };
+  else {
+   assert.ok(request.messages.some(m => m.role === "tool" && m.toolCallId === "unattached" && m.content.includes("failed")));
+   yield { type: "text", text: "That action is unavailable." };
   }
- } finally { f.runtime.dispose(); }
-});
-
-test("leave_voicemail cannot force mailbox classification or replace fixed speech", async () => {
- const f = fixture(false, { voicemailDetection: { enabled: true, action: "leave-message", message: "Fixed callback message." } });
- let rounds = 0;
- f.deps.model.stream = async function* () {
-  rounds++;
-  if (rounds === 1) yield { type: "tool-call", call: { id: "vm", name: "leave_voicemail", arguments: "{}" } };
-  else yield { type: "text", text: "How can I help you?" };
  };
  try {
-  await f.runtime.start(); f.stt.onEnd("Hello, I am here."); await tick();
-  f.events.delegation("vm-attempt"); await until(() => rounds === 2);
-  assert.deepEqual(f.spoken, []); assert.deepEqual(f.ended, []);
+  await f.runtime.start(); f.events.delegation("failure");
+  await until(() => f.commentary.length > 0); assert.equal(round, 2);
+ } finally { f.runtime.dispose(); }
+});
+test("DTMF waits for a new menu instead of repeating decisions on old transcripts", async () => {
+ const tool = { ...toolSchema.parse({ type: "dtmf", name: "dial", description: "Dial menu" }), id: "dtmf" };
+ const f = fixture({}, { tools: [tool] }); let rounds = 0, executions = 0;
+ f.deps.model.stream = async function* () { rounds++; yield { type: "tool-call", call: { id: "dial-1", name: "dial", arguments: '{"keys":"2"}' } }; };
+ f.deps.executeTool = async () => { executions++; return { result: { sent: true }, waitForUser: true }; };
+ try {
+  await f.runtime.start(); f.events.inputTranscript?.("For appointments press two."); f.events.delegation("menu");
+  await until(() => executions === 1); await tick();
+  assert.equal(rounds, 1); assert.equal(f.classicStarts, 0);
  } finally { f.runtime.dispose(); }
 });

@@ -1,179 +1,291 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import type { ChatMessage, EngineDeps, ModelTool, SessionInit, ToolCall } from "../core/ports";
+import type { VoiceRuntime } from "./runtime";
 import { ClassicRuntime } from "./classic";
-import { StandardSession } from "../engine/standard-session";
-import { LiveClient, type LiveEvents, type LiveUsage } from "./live-client";
-import type { EngineDeps, SessionInit } from "../core/ports";
-import { personalityInstructions } from "../../lib/personality";
+import { LiveClient, type LiveEvents } from "./live-client";
 import type { LiveConfig } from "../../lib/live-config";
+import { livePrompts } from "./live-prompts";
+import { modelTools, phraseTransfer } from "../tools/definitions";
+import { allowsOutboundTransfer } from "../engine/turn-policy";
 
 export type LiveClientFactory = (key: string, config: LiveConfig, instructions: string, events: LiveEvents) => LiveClient;
-export class LiveRuntime extends ClassicRuntime {
-  private client?: LiveClient;
-  private active = false;
-  private classicFallback = false;
-  private pending?: Promise<void>;
-  private generation = 0;
-  private buffered: string[] = [];
-  private bufferedBytes = 0;
-  private delegation?: AbortController;
-  private speechTurn = 0;
-  private delegationSpeechTurn = 0;
-  private awaitingTranscript = false;
-  private readonly transcriptWaiters = new Set<() => void>();
-  private transcript = "";
-  private transcriptTimer?: NodeJS.Timeout;
-  constructor(init: SessionInit, deps: EngineDeps, private readonly apiKey: string,
-    private readonly createClient: LiveClientFactory = (...args) => new LiveClient(...args)) { super(init, deps); }
-  async start(): Promise<void> {
-    if (this.disposed) throw new Error("Runtime is disposed.");
-    if (this.session) return;
-    if (this.init.inputAudioFormat && (this.init.inputAudioFormat.encoding !== "mulaw" || this.init.inputAudioFormat.sampleRate !== 8000)) {
-      await this.fallback("unsupported-audio-format"); return;
+const states = ["conversation", "ringing", "ivr", "screening", "voicemail"] as const;
+const emptyArgs = z.object({}).strict();
+const normalize = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+export class LiveRuntime implements VoiceRuntime {
+ private client?: LiveClient;
+ private fallback?: ClassicRuntime;
+ private disposed = false;
+ private ending = false;
+ private started = false;
+ private startPromise?: Promise<void>;
+ private readonly life = new AbortController();
+ private operation?: AbortController;
+ private queuedDelegation?: { id: string; replyId: string | null };
+ private recipientAccepted = false;
+ private waitingForCaller = false;
+ private readonly history: ChatMessage[];
+ private readonly handled = new Set<string>();
+ private readonly executed = new Map<string, unknown>();
+ private selections = 0;
+ private readonly menus = new Map<string, number>();
+ private state: typeof states[number] = "conversation";
+ private stateSince = Date.now();
+ private lastActivity = Date.now();
+ private lastAudio = 0;
+ private lastMark = "";
+ private acknowledgedMark = "";
+ private outputText = "";
+ private blockedAudio = false;
+ private watchdog?: NodeJS.Timeout;
+ private transcriptTimer?: NodeJS.Timeout;
+ private transcriptRole?: "user" | "assistant";
+ private transcriptText = "";
+ private inputRevision = 0;
+ private exchanged = false;
+ private readonly deadline: number;
+ constructor(private readonly init: SessionInit, private readonly deps: EngineDeps, private readonly apiKey: string,
+  private readonly createClient: LiveClientFactory = (...args) => new LiveClient(...args)) {
+  this.history = structuredClone(init.history ?? []);
+  this.selections = init.dtmfResume?.handling.selections ?? 0;
+  for (const [key, count] of init.dtmfResume?.handling.menus ?? []) this.menus.set(key, count);
+  this.deadline = init.deadline ?? Date.now() + init.agent.maxDurationSeconds * 1000;
+  for (const message of this.history) if (message.role === "tool" && message.toolCallId) {
+   try { this.executed.set(message.toolCallId, JSON.parse(message.content)); } catch { /* Unparseable legacy results are not executable instructions. */ }
+  }
+ }
+ start(): Promise<void> { return this.startPromise ??= this.open(); }
+ private async open(): Promise<void> {
+  if (this.disposed) throw new Error("Runtime is disposed.");
+  this.init.preparedOpening?.cancel();
+  try {
+   if (this.init.inputAudioFormat && (this.init.inputAudioFormat.encoding !== "mulaw" || this.init.inputAudioFormat.sampleRate !== 8000)) throw new Error("Live telephone audio requires PCMU at 8 kHz.");
+   const request = this.init.trace.usage.startRequest("openai", this.init.agent.liveConfig.model, "live", "seconds");
+   let seconds = 0, final = false;
+   this.client = this.createClient(this.apiKey, this.init.agent.liveConfig, livePrompts(this.init).speaker, {
+    inputTranscript: text => { if (!this.disposed && !this.ending) this.transcript("user", text); },
+    transcript: text => { if (!this.disposed && !this.blockedAudio) { this.outputText = (this.outputText + text).slice(-24000); this.transcript("assistant", text); } },
+    audio: audio => {
+     if (this.disposed || this.blockedAudio) return;
+     this.lastActivity = this.lastAudio = Date.now(); this.exchanged = true;
+     this.init.send({ event: "media", streamSid: this.init.streamSid, media: { payload: audio } });
+     this.lastMark = `live-${randomUUID()}`;
+     this.init.send({ event: "mark", streamSid: this.init.streamSid, mark: { name: this.lastMark } });
+    },
+    delegation: id => { if (this.started && !this.disposed && !this.ending) void this.delegate(id); },
+    usage: (value, done) => {
+     if (final || value.seconds < seconds) return;
+     this.init.trace.usage.addRequestUnits(request, value.seconds - seconds); seconds = value.seconds; final = done;
+     this.init.trace.usage.updateRequest(request, { reportedQuantity: seconds, activeSeconds: value.active_seconds ?? seconds, pausedSeconds: value.paused_seconds ?? 0, usageFinal: done, ...(done ? { status: "completed", endedAt: new Date().toISOString() } : {}) });
+     this.init.trace.log("live.usage", { seconds, final: done });
+    },
+    failure: reason => {
+     this.init.trace.usage.updateRequest(request, { status: "failed", endedAt: new Date().toISOString() });
+     this.init.trace.usage.markMissing("openai", this.init.agent.liveConfig.model, "Live final usage unavailable.");
+     this.init.trace.log("live.failure", { reason, startup: !this.started });
+     if (this.started && !this.disposed) void this.endCall("pipeline-error-openai-live-failed");
+    },
+   });
+   await this.client.start();
+  } catch {
+   this.client?.close(); this.client = undefined;
+   if (this.disposed) return;
+   if (!this.init.agent.liveConfig.classicFallback) { this.init.trace.log("voice.start_failed", { fallbackEnabled: false }); throw new Error("Live startup failed and Classic fallback is disabled."); }
+   this.init.trace.log("voice.fallback", { requested: "live", effective: "classic", reason: "session-start-failed" });
+   this.fallback = new ClassicRuntime(this.init, this.deps); await this.fallback.start(); return;
+  }
+  if (this.disposed) { this.client?.close(); return; }
+  this.started = true;
+  this.init.trace.log("voice.runtime", { requested: "live", effective: "live", speechSource: "live", transcriptionSource: "live" });
+  if (this.history.length) this.client.context(`Conversation before this session resumed: ${JSON.stringify(this.history.slice(-30)).slice(-12000)}`);
+  this.watchdog = setInterval(() => {
+   const now = Date.now();
+   if (now >= this.deadline) { void this.endCall("max-duration"); return; }
+   const seconds = this.state === "conversation" ? this.init.agent.silenceTimeoutSeconds
+    : this.state === "screening" ? this.init.agent.callScreening.waitSeconds
+    : this.state === "ivr" ? this.init.agent.callHandling.ivrWaitSeconds
+    : this.init.agent.callHandling.transferWaitSeconds;
+   const since = this.state === "conversation" ? this.lastActivity : this.stateSince;
+   if (!this.operation && now - since >= seconds * 1000) void this.endCall("silence-timeout");
+  }, 250); this.watchdog.unref();
+  if (this.init.agent.firstMessageMode === "assistant-speaks-first") this.client.commentary(this.init.agent.firstMessage, null);
+  else if (this.init.agent.firstMessageMode === "assistant-speaks-first-with-model-generated-message") { this.injectContext("Generate the opening greeting now, using the assistant instructions and call context."); void this.delegate(`opening-${randomUUID()}`, null); }
+ }
+ handleInboundAudio(audio: string): void { if (this.fallback) this.fallback.handleInboundAudio(audio); else if (this.started && !this.disposed) this.client?.input(audio); }
+ handleMark(name: string): void { if (this.fallback) this.fallback.handleMark(name); else if (name === this.lastMark) this.acknowledgedMark = name; }
+ handleDtmf(digit: string): void { if (this.fallback) this.fallback.handleDtmf(digit); else if (/^[0-9A-D*#]$/.test(digit)) { this.injectContext(`Caller pressed keypad ${digit}.`); void this.delegate(`keypad-${randomUUID()}`, null); } }
+ injectContext(text: string): void {
+  if (this.fallback) { this.fallback.injectContext(text); return; }
+  if (text.length > 4000) throw new Error("Runtime context is too long.");
+  if (this.disposed) return;
+  this.flushTranscript(); this.history.push({ role: "system", content: text }); this.client?.context(text);
+ }
+ private transcript(role: "user" | "assistant", text: string): void {
+  if (!text) return;
+  this.lastActivity = Date.now();
+  if (role === "user") { this.waitingForCaller = false; this.inputRevision++; if (!this.recipientAccepted) this.operation?.abort(); }
+  if (this.transcriptRole !== role) this.flushTranscript();
+  this.transcriptRole = role; this.transcriptText += text;
+  if (this.transcriptText.length > 8000) this.flushTranscript();
+  clearTimeout(this.transcriptTimer); this.transcriptTimer = setTimeout(() => this.flushTranscript(), 350);
+ }
+ private flushTranscript(): void {
+  clearTimeout(this.transcriptTimer);
+  if (!this.transcriptText || !this.transcriptRole) return;
+  this.history.push({ role: this.transcriptRole, content: this.transcriptText });
+  this.init.trace.say(this.transcriptRole === "user" ? "caller" : "agent", this.transcriptText);
+  this.transcriptText = ""; this.transcriptRole = undefined;
+  if (this.history.length > 100) { const at = this.history.findIndex((m, i) => i > 30 && m.role === "user"); if (at > 0) this.history.splice(0, at); }
+ }
+ private async delegate(id: string, replyId: string | null = id): Promise<void> {
+  if (this.handled.has(id) || this.disposed || this.ending) return;
+  if (this.handled.size >= 2048) { await this.endCall("pipeline-error-live-delegation-limit"); return; }
+  this.handled.add(id);
+  if (this.operation) { this.queuedDelegation = { id, replyId }; this.client?.context("An operation is pending. Wait for its result; do not claim success."); return; }
+  const controller = new AbortController(); this.operation = controller;
+  const timer = setTimeout(() => controller.abort(), 30000);
+  this.recipientAccepted = false;
+  this.flushTranscript();
+  this.init.trace.log("live.delegation_started", { delegationId: id, model: this.init.agent.liveConfig.backendModel });
+  try {
+   const { agent } = this.init;
+   const caller = this.history.findLast(m => m.role === "user")?.content ?? "";
+   const attached = (this.init.tools ?? []).filter(t => t.type !== "transferCall" || this.init.direction !== "outbound" || allowsOutboundTransfer(caller, this.history.findLast(m => m.role === "assistant")?.content ?? "", this.exchanged));
+   const definitions: ModelTool[] = modelTools(attached);
+   const reserved = ["end_call", "leave_voicemail", "set_call_state"];
+   for (const name of reserved) if (attached.some(t => t.name === name)) throw new Error("Attached tool name conflicts with a Live control.");
+   definitions.push({ name: "end_call", description: "End the call after the final spoken response has played. Do not call before sending a farewell through the speaker.", parameters: { type: "object", properties: {}, additionalProperties: false } },
+    { name: "set_call_state", description: "Report the current call state observed in Live audio. Do not infer voicemail from silence.", parameters: { type: "object", properties: { state: { type: "string", enum: [...states] } }, required: ["state"], additionalProperties: false } });
+   if (agent.voicemailDetection.enabled) definitions.push({ name: "leave_voicemail", description: "The greeting finished and the mailbox is ready to record. Speak the configured message with Live voice, then end the call. No custom message arguments.", parameters: { type: "object", properties: {}, additionalProperties: false } });
+   for (let round = 0; round < 6; round++) {
+    controller.signal.throwIfAborted(); this.flushTranscript();
+    const revision = this.inputRevision;
+    let text = ""; const calls: ToolCall[] = [];
+    for await (const delta of this.deps.model.stream({ model: agent.liveConfig.backendModel, reasoningEffort: agent.liveConfig.reasoningEffort, temperature: agent.temperature, messages: [{ role: "system", content: livePrompts(this.init).reasoner }, ...this.history], tools: definitions, trace: this.init.trace }, controller.signal)) {
+     if (delta.type === "text") text += delta.text; else calls.push(delta.call);
     }
-    try { await this.connect(); }
-    catch { await this.fallback("session-start-failed"); return; }
-    if (this.disposed) return;
-    this.session = new StandardSession(this.init, this.deps, {
-      human: text => { this.awaitingTranscript = false; for (const ready of this.transcriptWaiters) ready(); void this.activate(text); },
-      speechStart: () => { this.awaitingTranscript = true; this.speechTurn++; },
-      interrupt: () => { if (!this.awaitingTranscript || this.speechTurn > this.delegationSpeechTurn) this.delegation?.abort(); },
-      pause: cancel => this.pause(cancel),
-      close: () => this.pause(),
+    controller.signal.throwIfAborted(); if (revision !== this.inputRevision) return;
+    if (!calls.length) {
+     const route = phraseTransfer(attached, text);
+     if (route) await this.execute({ id: randomUUID(), name: route.tool.name, arguments: JSON.stringify({ destinationId: route.destinationId }) }, controller.signal);
+     else if (text.trim()) this.client?.commentary(text, replyId);
+     return;
+    }
+    this.history.push({ role: "assistant", content: text, toolCalls: calls });
+    for (const call of calls) {
+     let result: unknown;
+     try {
+      controller.signal.throwIfAborted();
+      if (this.ending || this.disposed || this.waitingForCaller || !definitions.some(t => t.name === call.name)) throw new Error("Tool is not permitted in this call state.");
+      result = await this.execute(call, controller.signal);
+     }
+     catch {
+      result = { error: "Tool failed or was interrupted. The operation may have reached the remote service; do not retry automatically or claim success." };
+      this.init.trace.log("live.tool_failed", { name: call.name, toolCallId: call.id, aborted: controller.signal.aborted });
+      this.executed.set(call.id, result);
+     }
+     this.history.push({ role: "tool", toolCallId: call.id, content: JSON.stringify(result) });
+    }
+    controller.signal.throwIfAborted();
+    if (this.ending || this.disposed || this.waitingForCaller) return;
+   }
+   throw new Error("Live tool round limit reached.");
+  } catch {
+   this.init.trace.log("live.delegation_failed", { delegationId: id, aborted: controller.signal.aborted });
+   if (!controller.signal.aborted && !this.disposed) this.client?.commentary("The operation failed. Do not claim it succeeded. Ask the caller how they want to proceed.", replyId);
+  } finally {
+   clearTimeout(timer); if (this.operation === controller) this.operation = undefined;
+   const queued = this.queuedDelegation; this.queuedDelegation = undefined;
+   if (queued && !this.disposed && !this.ending) { this.handled.delete(queued.id); void this.delegate(queued.id, queued.replyId); }
+  }
+ }
+ private async execute(call: ToolCall, signal: AbortSignal): Promise<unknown> {
+  signal.throwIfAborted();
+  if (this.executed.has(call.id)) return this.executed.get(call.id);
+  const args = JSON.parse(call.arguments);
+  let result: unknown;
+  this.init.trace.log("live.tool_started", { name: call.name, toolCallId: call.id });
+  if (call.name === "set_call_state") {
+   const parsed = z.object({ state: z.enum(states) }).strict().parse(args);
+   if (parsed.state === "voicemail" && !this.init.agent.voicemailDetection.enabled) throw new Error("Voicemail is disabled.");
+   if (parsed.state === "screening" && !this.init.agent.callScreening.enabled) throw new Error("Screening is disabled.");
+   if (this.state !== parsed.state) { this.state = parsed.state; this.stateSince = Date.now(); }
+   if (this.state === "screening") this.deps.onScreening?.(this.init.callSid);
+   result = { state: this.state };
+  } else if (call.name === "end_call") {
+   emptyArgs.parse(args); await this.waitPlayback(signal); await this.endCall("assistant-ended-call"); result = { ended: true };
+  } else if (call.name === "leave_voicemail") {
+   emptyArgs.parse(args);
+   if (!this.init.agent.voicemailDetection.enabled || this.state !== "voicemail") throw new Error("Voicemail readiness must be reported first.");
+   if (this.init.agent.voicemailDetection.action === "leave-message") {
+    try { await this.speak(this.init.agent.voicemailDetection.message, signal); this.init.trace.usage.addVoicemailPlayback(); }
+    catch { await this.endCall("voicemail-message-unconfirmed"); throw new Error("Live voicemail playback was not confirmed."); }
+   }
+   await this.endCall("voicemail"); result = { ended: true };
+  } else {
+   const tool = this.init.tools?.find(t => t.name === call.name);
+   if (!tool || !this.deps.executeTool) throw new Error("Tool is not attached.");
+   if (tool.type === "dtmf") {
+    const parsed = z.object({ keys: z.string().regex(/^[0-9A-D*#wW]{1,32}$/) }).strict().parse(args);
+    const key = this.history.findLast(m => m.role === "user")?.content.slice(-2000) ?? parsed.keys;
+    const repeats = this.menus.get(key) ?? 0;
+    const limits = { ...this.init.agent.callHandling, ...tool.navigation };
+    if (this.selections >= limits.maxMenuSelections || repeats >= limits.maxRepeatedMenuSelections) throw new Error("IVR selection limit reached.");
+    this.selections++; this.menus.set(key, repeats + 1);
+    this.blockedAudio = true; this.init.send({ event: "clear", streamSid: this.init.streamSid }); }
+   try {
+    const outcome = await this.deps.executeTool(tool, call, {
+     callSid: this.init.callSid, signal, trace: this.init.trace, usage: this.init.trace.usage,
+     recipientAccepted: () => { if (this.init.purpose === "warm-consultation") this.recipientAccepted = true; },
+     snapshot: { handling: { started: this.init.dtmfResume?.handling.started ?? this.stateSince, selections: this.selections, menus: [...this.menus], lastMenu: "", screeningEncountered: this.state === "screening", replies: 0 }, mediaContextId: this.init.mediaContextId, agent: this.init.agent, tools: this.init.tools ?? [], brief: this.init.brief, history: structuredClone(this.history), direction: this.init.direction ?? "inbound", deadline: this.deadline },
+     handoff: pending => this.init.holdMediaLease?.(pending),
+     speak: text => this.speak(text, signal),
+     playAudio: async audio => { this.lastMark = `live-${randomUUID()}`; this.init.send({ event: "media", streamSid: this.init.streamSid, media: { payload: audio.toString("base64") } }); this.init.send({ event: "mark", streamSid: this.init.streamSid, mark: { name: this.lastMark } }); await this.waitPlayback(signal); },
+     sendDtmf: this.init.sendDtmf ? (keys, duration, gap) => this.init.sendDtmf!(keys, duration, gap, signal) : undefined,
     });
-    this.init.trace.log("voice.runtime", { requested: "live", effective: "live", deterministicSpeechSource: "classic" });
+    result = outcome.result;
+    if (outcome.waitForUser || tool.type === "dtmf") { this.waitingForCaller = true; this.client?.context("Wait silently for the next caller or menu response before taking further action."); }
+    if (outcome.terminal) { this.ending = true; clearInterval(this.watchdog); this.client?.close(); }
+   } finally { this.blockedAudio = false; }
   }
-  private async fallback(reason: string): Promise<void> {
-    this.pause();
-    if (this.disposed) return;
-    this.classicFallback = true;
-    this.init.trace.log("voice.fallback", { requested: "live", effective: "classic", reason });
-    await super.start();
-  }
-  private connect(): Promise<void> {
-    if (this.pending) return this.pending;
-    const generation = ++this.generation;
-    const config = this.init.agent.liveConfig;
-    const request = this.init.trace.usage.startRequest("openai", config.model, "live", "seconds");
-    const handledDelegations = new Set<string>();
-    let finalizedUsage = false;
-    let previousSeconds = 0;
-    let ready = false;
-    const usage = (value: LiveUsage, final: boolean) => {
-      if (finalizedUsage || value.seconds < previousSeconds) return;
-      finalizedUsage = final;
-      this.init.trace.usage.addRequestUnits(request, value.seconds - previousSeconds);
-      previousSeconds = value.seconds;
-      this.init.trace.usage.updateRequest(request, { reportedQuantity: value.seconds, activeSeconds: value.active_seconds ?? value.seconds, pausedSeconds: value.paused_seconds ?? 0, usageFinal: final });
-      if (final) this.init.trace.usage.updateRequest(request, { status: "completed", endedAt: new Date().toISOString() });
-      this.init.trace.log("live.usage", { seconds: value.seconds, activeSeconds: value.active_seconds ?? value.seconds, pausedSeconds: value.paused_seconds ?? 0, final });
-    };
-    const current = () => generation === this.generation && !this.disposed;
-    const client = this.createClient(this.apiKey, config,
-      "You are the conversational voice of a phone assistant. Delegate factual answers, business decisions and actions to the backend. Never claim an action succeeded without its result. Do not independently leave voicemail, navigate menus, screen calls or hang up; the application controls those phases. Wait for caller audio before speaking.\n" +
-      personalityInstructions(this.init.agent.personalityPacks, this.init.agent.speakerInstructions), {
-      audio: delta => {
-        if (!current() || !this.active || !this.session?.runtimeConversationAllowed) return;
-        this.session.touchRuntimeAudio();
-        this.init.send({ event: "media", streamSid: this.init.streamSid, media: { payload: delta } });
-      },
-      transcript: delta => {
-        if (!current() || !this.active || !this.session?.runtimeConversationAllowed) return;
-        this.transcript += delta;
-        if (this.transcript.length > 8000) this.flushTranscript();
-        clearTimeout(this.transcriptTimer);
-        this.transcriptTimer = setTimeout(() => this.flushTranscript(), 800);
-      },
-      delegation: id => {
-        if (!current() || !this.active || handledDelegations.has(id)) return;
-        if (handledDelegations.size >= 2048) { void this.endCall("live-delegation-limit"); return; }
-        handledDelegations.add(id);
-        void this.delegate(client, id, generation);
-      },
-      usage,
-      failure: reason => {
-        this.init.trace.usage.updateRequest(request, { status: "failed", endedAt: new Date().toISOString() });
-        this.init.trace.usage.markMissing("openai", config.model, "Live final usage unavailable.");
-        this.init.trace.log("live.failure", { reason, startup: !ready });
-        if (ready && current()) void this.endCall("pipeline-error-openai-live-failed");
-      },
-    });
-    this.client = client;
-    const pending = client.start().then(() => { ready = true; });
-    this.pending = pending;
-    void pending.finally(() => { if (this.pending === pending) this.pending = undefined; }).catch(() => {});
-    return pending;
-  }
-  private async activate(text: string): Promise<void> {
-    let client = this.client;
-    try {
-      if (!this.client) { const pending = this.connect(); client = this.client; await pending; }
-      if (this.pending) await this.pending;
-      if (client !== this.client) return;
-      if (this.disposed || !this.session?.runtimeConversationAllowed) return;
-      this.active = true;
-      this.client?.context(`Most recent caller transcript: ${text}`);
-      for (const audio of this.buffered) this.client?.input(audio);
-      this.buffered = []; this.bufferedBytes = 0;
-    } catch {
-      if (client !== this.client || this.disposed) return;
-      this.init.trace.log("live.resume_failed");
-      await this.endCall("pipeline-error-openai-live-failed");
-    }
-  }
-  injectContext(text: string): void { super.injectContext(text); this.client?.context(text); }
-  async sendDTMF(keys: string): Promise<void> { this.pause(false); await super.sendDTMF(keys); }
-  handleInboundAudio(base64: string): void {
-    super.handleInboundAudio(base64);
-    if (this.classicFallback || this.disposed) return;
-    if (this.active && this.session?.runtimeConversationAllowed) this.client?.input(base64);
-    else if (this.session?.runtimeInputBufferAllowed) {
-      this.buffered.push(base64); this.bufferedBytes += Buffer.byteLength(base64, "base64");
-      while (this.bufferedBytes > 40000 && this.buffered.length) this.bufferedBytes -= Buffer.byteLength(this.buffered.shift()!, "base64");
-    } else { this.buffered = []; this.bufferedBytes = 0; }
-  }
-  private async delegate(client: LiveClient, id: string, generation: number): Promise<void> {
-    if (this.delegation || !this.session?.runtimeConversationAllowed) {
-      client.context("A backend operation is pending, or this call phase does not permit actions. Wait."); return;
-    }
-    const controller = new AbortController(); this.delegation = controller; this.delegationSpeechTurn = this.speechTurn;
-    const timer = setTimeout(() => controller.abort(), 30000);
-    this.flushTranscript();
-    this.init.trace.log("live.delegation_started", { delegationId: id });
-    try {
-      await this.waitForTranscript(controller.signal);
-      const result = await this.session.delegateRuntime(controller.signal);
-      if (generation === this.generation && !controller.signal.aborted && this.session.runtimeConversationAllowed && result.trim()) client.commentary(result, id);
-      this.init.trace.log("live.delegation_completed", { delegationId: id });
-    } catch {
-      this.init.trace.log("live.delegation_failed", { delegationId: id, aborted: controller.signal.aborted });
-      if (generation === this.generation && !controller.signal.aborted) client.commentary("The requested operation could not be completed. Do not claim success.", id);
-    } finally {
-      clearTimeout(timer); if (this.delegation === controller) this.delegation = undefined;
-    }
-  }
-  private waitForTranscript(signal: AbortSignal): Promise<void> {
-    if (!this.awaitingTranscript) return Promise.resolve();
-    return new Promise((resolve, reject) => {
-      const cleanup = () => { clearTimeout(timer); this.transcriptWaiters.delete(ready); signal.removeEventListener("abort", aborted); };
-      const ready = () => { cleanup(); resolve(); };
-      const aborted = () => { cleanup(); reject(new Error("Delegation cancelled.")); };
-      const timer = setTimeout(() => { cleanup(); reject(new Error("Current caller transcript is not ready.")); }, 2500);
-      this.transcriptWaiters.add(ready); signal.addEventListener("abort", aborted, { once: true });
-      if (signal.aborted) aborted();
-    });
-  }
-  private flushTranscript(): void {
-    clearTimeout(this.transcriptTimer);
-    if (this.transcript) this.session?.recordRuntimeSpeech(this.transcript);
-    this.transcript = "";
-  }
-  private pause(cancelDelegation = true): void {
-    if (!this.client && !this.active && !this.pending) return;
-    const wasActive = this.active;
-    this.active = false; this.generation++;
-    this.flushTranscript(); if (cancelDelegation) this.delegation?.abort();
-    this.client?.close(); this.client = undefined; this.pending = undefined;
-    this.buffered = []; this.bufferedBytes = 0;
-    if (wasActive) this.init.send({ event: "clear", streamSid: this.init.streamSid });
-  }
-  dispose(): void { if (this.disposed) return; this.pause(); super.dispose(); }
+  this.executed.set(call.id, result); this.init.trace.log("live.tool_completed", { name: call.name, toolCallId: call.id }); return result;
+ }
+ private async speak(text: string, signal: AbortSignal): Promise<void> {
+  if (!text.trim()) return;
+  this.outputText = ""; const before = this.lastMark;
+  this.client?.context("Deliver the following fixed message exactly as written, then remain silent and wait for the backend action.");
+  this.client?.commentary(text, null);
+  await this.waitPlayback(signal, () => this.lastMark !== before && normalize(this.outputText).includes(normalize(text)));
+ }
+ private waitPlayback(signal: AbortSignal, ready = () => true): Promise<void> {
+  return new Promise((resolve, reject) => {
+   const began = Date.now();
+   const finish = (error?: Error) => { clearInterval(timer); signal.removeEventListener("abort", abort); this.life.signal.removeEventListener("abort", abort); error ? reject(error) : resolve(); };
+   const abort = () => finish(new Error("Playback cancelled."));
+   const timer = setInterval(() => {
+    if (Date.now() - began > 30000) finish(new Error("Live playback could not be confirmed."));
+    else if (ready() && this.lastMark === this.acknowledgedMark && Date.now() - this.lastAudio >= 1000) finish();
+   }, 100);
+   signal.addEventListener("abort", abort, { once: true }); this.life.signal.addEventListener("abort", abort, { once: true });
+   if (signal.aborted || this.life.signal.aborted) abort();
+  });
+ }
+ async sendDTMF(keys: string): Promise<void> {
+  if (this.fallback) return this.fallback.sendDTMF(keys);
+  const tool = this.init.tools?.find(t => t.type === "dtmf"); if (!tool) throw new Error("No keypad tool is attached.");
+  await this.execute({ id: randomUUID(), name: tool.name, arguments: JSON.stringify({ keys }) }, this.life.signal);
+ }
+ async endCall(reason: string): Promise<void> {
+  if (this.fallback) return this.fallback.endCall(reason);
+  if (this.ending || this.disposed) return; this.ending = true;
+  this.init.trace.log("call.ending", { reason, state: this.state, initiator: "assistant" });
+  try { await this.deps.endCall?.(this.init.callSid, reason); } finally { this.dispose(); }
+ }
+ getUsage() { return this.init.trace.usage.snapshot(); }
+ dispose(): void {
+  if (this.disposed) return; this.disposed = true;
+  clearInterval(this.watchdog); this.flushTranscript(); this.operation?.abort(); this.life.abort(); this.client?.close();
+  if (this.fallback) this.fallback.dispose(); else this.init.transportClose?.();
+ }
 }

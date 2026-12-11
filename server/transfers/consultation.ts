@@ -1,3 +1,5 @@
+import { createRuntimeSession } from "../voice/session";
+import { env } from "../../lib/env";
 import { verifyRecipientAcceptance } from "./acceptance";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -78,6 +80,7 @@ export function consultationInit(
     tools: consultationTools(),
     agent: {
       ...r.snapshot.agent,
+      liveConfig: { ...r.snapshot.agent.liveConfig, speakerPrompt: "", reasonerPrompt: "" },
       name: `${r.snapshot.agent.name} · transfer assistant`,
       systemPrompt: [
         "You are a private warm-transfer assistant speaking to the intended recipient, not to the original caller. The caller is on hold and cannot hear you.",
@@ -109,7 +112,8 @@ export function createConsultationSession(
   coordinator: WarmTransferCoordinator,
 ): ConversationSession {
   const r = coordinator.get(init.warmTransferId!);
-  const session = new StandardSession(consultationInit(init, r), {
+  const create = (options: SessionInit, deps: EngineDeps): ConversationSession => options.agent.voiceMode === "live" ? createRuntimeSession(options, deps, env.OPENAI_API_KEY) : new StandardSession(options, deps);
+  const session = create(consultationInit(init, r), {
     ...engine,
     onScreening: undefined,
     endCall: async (_sid, reason) => {
@@ -192,7 +196,7 @@ export function createConsultationSession(
   return {
     pushAudio: (p) => session.pushAudio(p),
     handleMark: (n) => session.handleMark(n),
-    handleDtmf: (d) => session.handleDtmf(d),
+    handleDtmf: (d) => session.handleDtmf?.(d),
     close: () => {
       session.close();
       coordinator.consultationDisconnected(r.id);

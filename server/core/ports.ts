@@ -97,6 +97,7 @@ export interface ToolContext {
   playAudio: (audio: Buffer) => Promise<void>;
 }
 export interface ModelRequest {
+  reasoningEffort?: "auto" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
   toolChoice?: string;
   messages: ChatMessage[];
   tools?: ModelTool[];
