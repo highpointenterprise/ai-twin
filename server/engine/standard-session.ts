@@ -4,6 +4,7 @@ import {
   voicemailSchema,
 } from "../../lib/config";
 import { randomUUID } from "node:crypto";
+import type { HybridConversation } from "../voice/hybrid-contract";
 import type {
   ChatMessage,
   ConversationSession,
@@ -71,6 +72,7 @@ export class StandardSession implements ConversationSession {
   constructor(
     private readonly init: SessionInit,
     private readonly deps: EngineDeps,
+    private readonly hybrid?: HybridConversation,
   ) {
     init = {
       ...init,
@@ -306,6 +308,71 @@ export class StandardSession implements ConversationSession {
     if (!tool) throw new Error("No keypad tool is attached.");
     await this.execute({ id: randomUUID(), name: tool.name, arguments: JSON.stringify({ keys }) }, new AbortController().signal);
   }
+  get runtimeInputBufferAllowed(): boolean {
+    return !this.closed && !this.ending && !this.dtmfHandoff && !this.handling.automated && !this.output.active;
+  }
+  get runtimeConversationAllowed(): boolean {
+    return !this.closed && !this.ending && !this.dtmfHandoff && !this.handling.automated &&
+      this.handling.state === "human" && !this.output.active && !this.turn;
+  }
+  touchRuntimeAudio(): void { if (this.runtimeConversationAllowed) this.armIdle(); }
+  recordRuntimeSpeech(text: string): void {
+    if (!this.runtimeConversationAllowed || !text.trim()) return;
+    this.history.push({ role: "assistant", content: text });
+    this.trimHistory();
+    this.init.trace.say("agent", text);
+    this.armIdle();
+  }
+  async delegateRuntime(signal: AbortSignal): Promise<string> {
+    if (!this.runtimeConversationAllowed) return "";
+    const caller = this.history.findLast(m => m.role === "user")?.content ?? "";
+    const attached = this.init.tools ?? [];
+    const restrict = this.init.direction === "outbound" && !allowsOutboundTransfer(caller, this.lastAgentText(), this.exchangedWithHuman);
+    const tools = restrict ? attached.filter(t => t.type !== "transferCall") : attached;
+    const definitions = modelTools(tools);
+    const aliases = new Map<string, string>();
+    for (const [type, name] of [["dtmf", "send_dtmf"], ["transferCall", "transfer_call"]] as const) {
+      const matches = tools.filter(t => t.type === type);
+      if (matches.length === 1 && !definitions.some(d => d.name === name && d.name !== matches[0].name)) {
+        const definition = definitions.find(d => d.name === matches[0].name);
+        if (definition) { aliases.set(name, matches[0].name); definition.name = name; }
+      }
+    }
+    if (!definitions.some(d => d.name === "end_call")) definitions.push({ name: "end_call", description: "End the human conversation when the caller is finished or requests it.", parameters: { type: "object", properties: {}, additionalProperties: false } });
+    for (let round = 0; round < 6; round++) {
+      signal.throwIfAborted();
+      if (!this.runtimeConversationAllowed) return "";
+      let text = "";
+      const calls: ToolCall[] = [];
+      for await (const delta of this.deps.model.stream({
+        model: this.init.agent.liveConfig.backendModel, temperature: this.init.agent.temperature,
+        messages: [{ role: "system", content: this.systemContent("", tools) }, ...this.history],
+        tools: definitions, trace: this.init.trace,
+      }, signal)) {
+        signal.throwIfAborted();
+        if (delta.type === "text") text += delta.text;
+        else calls.push(delta.call);
+      }
+      if (!calls.length) { this.exchangedWithHuman = true; return text; }
+      this.history.push({ role: "assistant", content: text, toolCalls: calls });
+      for (const call of calls) {
+        signal.throwIfAborted();
+        if (!this.runtimeConversationAllowed) return "";
+        if (call.name === "end_call" && !attached.some(t => t.name === "end_call")) {
+          if (call.arguments.trim() !== "{}") throw new Error("Invalid end_call arguments.");
+          this.hybrid?.pause(); await this.end("assistant-ended-call"); return "";
+        }
+        const name = aliases.get(call.name) ?? call.name;
+        if (!tools.some(t => t.name === name)) throw new Error("Tool is unavailable in this call state.");
+        const tool = tools.find(t => t.name === name)!;
+        if (tool.type === "transferCall" || tool.type === "dtmf") this.hybrid?.pause(false);
+        const result = await this.execute({ ...call, name }, signal);
+        if (result.terminal || result.waitForUser) return "";
+      }
+      this.trimHistory();
+    }
+    throw new Error("Live delegation tool round limit reached.");
+  }
   async endRuntimeCall(reason: string): Promise<void> { await this.end(reason); }
   handleMark(name: string): void {
     this.output.mark(name);
@@ -319,6 +386,7 @@ export class StandardSession implements ConversationSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.hybrid?.close();
     clearTimeout(this.idleTimer);
     clearTimeout(this.durationTimer);
     clearInterval(this.handlingTimer);
@@ -397,6 +465,7 @@ export class StandardSession implements ConversationSession {
   }
 
   private maybeSpeculate(text: string): void {
+    if (this.hybrid) return;
     const draft = text.trim();
     const blocker = this.speculationBlocker(draft);
     if (blocker) {
@@ -499,6 +568,13 @@ export class StandardSession implements ConversationSession {
 
   private commit(text: string, lastVoicedAt?: number): void {
     if (this.closed || this.ending) return;
+    if (this.hybrid) {
+      this.history.push({ role: "user", content: text });
+      this.trimHistory();
+      this.hybrid.human(text);
+      this.armIdle();
+      return;
+    }
     const speculation = this.speculation;
     if (
       speculation &&
@@ -529,6 +605,7 @@ export class StandardSession implements ConversationSession {
     text = decision.text ?? "",
   ): void {
     if (this.closed || this.ending || this.dtmfHandoff || decision.action === "none") return;
+    if (this.handling.automated) this.hybrid?.pause();
     if (this.handling.screeningEncountered)
       this.deps.onScreening?.(this.init.callSid);
     if (decision.action === "listen") {
