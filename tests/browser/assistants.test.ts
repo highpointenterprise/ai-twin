@@ -321,7 +321,7 @@ test(
       async () => {
         await page.reload();
         await page
-          .getByRole("button", { name: /Support specialist Flux/ })
+          .getByRole("button", { name: /Support specialist.*Flux/ })
           .click();
         await page
           .getByRole("button", { name: "Advanced", exact: true })
@@ -485,6 +485,29 @@ test(
         assert.deepEqual(errors, []);
       },
     );
+    await t.test("Live settings preserve Classic configuration and reload saved mode", async () => {
+      await page.setViewportSize({ width: 1600, height: 1000 });
+      await page.goto(`${base}/dashboard?view=assistants`);
+      const before = await (await context.request.get(`${base}/api/backend/agents`)).json();
+      await page.getByLabel("Voice mode", { exact: true }).selectOption("live");
+      await page.getByLabel("Live voice", { exact: true }).selectOption("cedar");
+      await page.getByText("Differences from Classic", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Save assistant", exact: true }).click();
+      await page.getByRole("status").filter({ hasText: "Assistant saved." }).waitFor();
+      await page.reload();
+      assert.equal(await page.getByLabel("Voice mode", { exact: true }).inputValue(), "live");
+      assert.equal(await page.getByLabel("Live voice", { exact: true }).inputValue(), "cedar");
+      await page.getByLabel("Voice mode", { exact: true }).selectOption("classic");
+      await page.getByRole("button", { name: "Save assistant", exact: true }).click();
+      await page.getByRole("status").filter({ hasText: "Assistant saved." }).waitFor();
+      const after = await (await context.request.get(`${base}/api/backend/agents`)).json();
+      for (const original of before) {
+        const saved = after.find((a: { id: string }) => a.id === original.id);
+        assert.deepEqual(saved.voice, original.voice);
+        assert.equal(saved.model, original.model);
+        assert.equal(saved.voiceId, original.voiceId);
+      }
+    });
     await t.test(
       "empty workspaces, loading retries and paginated lists",
       async () => {
@@ -536,7 +559,7 @@ test(
           .waitFor();
         await page.getByRole("button", { name: "Retry loading" }).click();
         await page
-          .getByRole("button", { name: /Support specialist Flux/ })
+          .getByRole("button", { name: /Support specialist.*Flux/ })
           .waitFor();
         assert.equal(requestedNextPage, true);
         assert.equal(
