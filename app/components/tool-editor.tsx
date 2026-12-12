@@ -360,7 +360,7 @@ export function ToolEditor({
           </label>
           <p className="hint">
             The transfer message finishes before dialing. Both warm and blind
-            modes support description or phrase routing. Description mode: the
+            modes support description or phrase routing in Classic. Live always uses tool and destination descriptions. Description mode: the
             model picks the destination, then says the message. Phrase mode: the
             agent is told the phrase, and the call transfers right after the
             agent says it (punctuation and case are ignored).

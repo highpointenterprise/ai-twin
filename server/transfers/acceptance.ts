@@ -49,7 +49,8 @@ export async function verifyRecipientAcceptance(
   let output = "";
   for await (const delta of model.stream(
     {
-      model: agent.model,
+      model: agent.voiceMode === "live" ? agent.liveConfig.backendModel : agent.model,
+      ...(agent.voiceMode === "live" ? { reasoningEffort: agent.liveConfig.reasoningEffort } : {}),
       trace,
       temperature: 0,
       tools: [],
