@@ -1,8 +1,23 @@
 import type { SessionInit } from "../core/ports";
+import { modelTools, transferInstructions } from "../tools/definitions";
+import type { ToolConfig } from "../../lib/config";
 import { personalityInstructions } from "../../lib/personality";
+export function liveTools(tools: ToolConfig[] = []): ToolConfig[] {
+ return tools.map(tool => tool.type === "transferCall" ? {
+  ...tool, routingMode: "description",
+  destinations: tool.destinations.map(destination => ({
+   ...destination, description: destination.description || destination.transferPhrase || destination.id,
+  })),
+ } : tool);
+}
 export function livePrompts(init: SessionInit) {
  const { agent } = init;
+ const tools = liveTools(init.tools);
+ const catalog = modelTools(tools).map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters }));
  const controls = [
+  "Available backend tools (delegate when a request matches a tool description; do not merely announce an action): " + JSON.stringify(catalog),
+  transferInstructions(tools),
+  "Tool decisions use descriptions and conversation context, never an exact spoken transfer phrase. Do not invent destinations or claim that an action completed before receiving its result.",
   "Use Live audio and its transcripts to understand the caller. Delegate tasks, factual questions, tool actions and changes in call state to the reasoner. Do not claim a tool succeeded without its result.",
   "Notice conversational cues and adapt pace and warmth without pretending certainty about a person's feelings. Ask a brief clarifying question when intent is unclear. Do not invent missing facts.",
   agent.callScreening.enabled ? `If asked to identify yourself by a call screener, give this introduction once, then wait for the person: ${agent.callScreening.response}` : "Call screening responses are disabled.",
