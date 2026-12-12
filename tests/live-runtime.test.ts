@@ -129,3 +129,109 @@ test("DTMF waits for a new menu instead of repeating decisions on old transcript
   assert.equal(rounds, 1); assert.equal(f.classicStarts, 0);
  } finally { f.runtime.dispose(); }
 });
+
+test("settled Live transcripts invoke attached functions even without provider delegation", async () => {
+ const tool = { ...toolSchema.parse({ type: "function", name: "lookup", description: "Find an order", parameters: { type: "object", properties: {}, additionalProperties: false }, server: { url: "https://example.com/orders" } }), id: "lookup" };
+ const f = fixture({}, { tools: [tool] }); let executions = 0, rounds = 0;
+ f.deps.model.stream = async function* () {
+  if (!rounds++) yield { type: "tool-call", call: { id: "order", name: "lookup", arguments: "{}" } };
+  else yield { type: "text", text: "Order found." };
+ };
+ f.deps.executeTool = async () => { executions++; return { result: { found: true } }; };
+ try {
+  await f.runtime.start();
+  assert.match(f.instructions, /lookup/); assert.match(f.instructions, /Find an order/);
+  f.events.inputTranscript?.("Find my order.");
+  await until(() => executions === 1);
+  await until(() => f.commentary.length > 0);
+  assert.equal(f.classicStarts, 0);
+ } finally { f.runtime.dispose(); }
+});
+test("continued input retries cancelled reasoning but does not cancel an executing tool", async () => {
+ const tool = { ...toolSchema.parse({ type: "function", name: "lookup", description: "Lookup", parameters: { type: "object", properties: {} }, server: { url: "https://example.com/lookup" } }), id: "lookup" };
+ const f = fixture({}, { tools: [tool] }); let rounds = 0, executions = 0;
+ let finish!: () => void;
+ const pending = new Promise<void>(resolve => { finish = resolve; });
+ let signal!: AbortSignal;
+ f.deps.model.stream = async function* (_request, abort) {
+  if (!rounds++) { await new Promise<void>(resolve => abort.addEventListener("abort", () => resolve(), { once: true })); abort.throwIfAborted(); }
+  if (executions === 0) yield { type: "tool-call", call: { id: "lookup-once", name: "lookup", arguments: "{}" } };
+  else yield { type: "text", text: "Done." };
+ };
+ f.deps.executeTool = async (_tool, _call, context) => { executions++; signal = context.signal; await pending; return { result: { found: true } }; };
+ try {
+  await f.runtime.start(); f.events.inputTranscript?.("Find"); f.events.delegation("early");
+  f.events.inputTranscript?.(" my order."); await until(() => executions === 1);
+  f.events.inputTranscript?.(" Thank you."); assert.equal(signal.aborted, false);
+  finish(); await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal(executions, 1);
+ } finally { finish(); f.runtime.dispose(); }
+});
+
+for (const transferMode of ["blind", "warm"] as const) test(`Live description routing executes ${transferMode} transfers through the real tool executor`, async () => {
+ const { ToolExecutor } = await import("../server/tools/executor");
+ const tool = { ...toolSchema.parse({
+  type: "transferCall", name: "connect_support", description: "Connect to support", routingMode: "phrase", transferMode,
+  destinations: [{ id: "support", description: "Customer support", number: "+14155550123", message: "Please hold while I connect you.", transferPhrase: "Connecting to support now" }],
+ }), id: "transfer" };
+ const f = fixture({}, { tools: [tool] }); let calls = 0;
+ const executor = new ToolExecutor({ transferCall: async () => { calls++; } } as any, fetch, {
+  start(_sid: string, _tool: unknown, destination: any, snapshot: any) { assert.equal(destination.id, "support"); assert.equal(snapshot.agent.voiceMode, "live"); calls++; return "warm-1"; },
+ } as any);
+ f.deps.executeTool = executor.execute.bind(executor);
+ f.deps.model.stream = async function* (request) {
+  assert.ok(request.tools?.some(t => t.name === "connect_support"));
+  yield { type: "tool-call", call: { id: "transfer-1", name: "connect_support", arguments: '{"destinationId":"support"}' } };
+ };
+ try {
+  await f.runtime.start(); f.events.inputTranscript?.("Please connect me with support."); f.events.delegation("transfer");
+  await until(() => f.commentary.length > 0);
+  f.events.audio("AAAA"); f.events.transcript("One moment while I connect you.");
+  f.runtime.handleMark(f.sent.findLast(m => m.event === "mark").mark.name);
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  assert.equal(calls, 1); assert.equal(f.classicStarts, 0); assert.equal(tool.type === "transferCall" && tool.routingMode, "phrase");
+ } finally { f.runtime.dispose(); }
+});
+
+test("resumed Live IVR calls do not repeat the opening", async () => {
+ const f = fixture({ firstMessageMode: "assistant-speaks-first", firstMessage: "Hello again." }, { history: [{ role: "user", content: "Press two for support." }] });
+ try { await f.runtime.start(); assert.deepEqual(f.commentary, []); } finally { f.runtime.dispose(); }
+});
+
+test("Live function execution uses validated HTTP arguments and feeds results back to the reasoner", async () => {
+ const { ToolExecutor } = await import("../server/tools/executor");
+ const { env } = await import("../lib/env");
+ const prior = env.FUNCTION_ALLOWED_HOSTS; env.FUNCTION_ALLOWED_HOSTS = "example.com";
+ const tool = { ...toolSchema.parse({ type: "function", name: "lookup", description: "Find an order", parameters: { type: "object", properties: { order: { type: "string" } }, required: ["order"], additionalProperties: false }, server: { url: "https://example.com/orders" } }), id: "lookup" };
+ const f = fixture({}, { tools: [tool] }); let requests = 0, rounds = 0;
+ const executor = new ToolExecutor({} as any, (async (_url: unknown, init: RequestInit) => {
+  requests++; assert.deepEqual(JSON.parse(String(init.body)).message.toolCallList[0].function.arguments, { order: "123" });
+  return new Response('{"results":[{"toolCallId":"http-1","result":{"status":"shipped"}}]}', { status: 200, headers: { "content-type": "application/json" } });
+ }) as typeof fetch);
+ f.deps.executeTool = executor.execute.bind(executor);
+ f.deps.model.stream = async function* (request) {
+  if (!rounds++) yield { type: "tool-call", call: { id: "http-1", name: "lookup", arguments: '{"order":"123"}' } };
+  else {
+   assert.ok(request.messages.some(m => m.role === "tool" && m.content.includes("shipped")));
+   yield { type: "text", text: "Your order shipped." };
+  }
+ };
+ try {
+  await f.runtime.start(); f.events.inputTranscript?.("Check order 123."); f.events.delegation("lookup");
+  await until(() => f.commentary.length > 0); assert.equal(requests, 1); assert.equal(f.commentary.at(-1), "Your order shipped.");
+ } finally { env.FUNCTION_ALLOWED_HOSTS = prior; f.runtime.dispose(); }
+});
+
+test("Live keypad uses provider digit transport through the real executor", async () => {
+ const { ToolExecutor } = await import("../server/tools/executor");
+ let keys = "";
+ const tool = { ...toolSchema.parse({ type: "dtmf", name: "dial", description: "Dial menu" }), id: "dtmf" };
+ const f = fixture({}, { tools: [tool], sendDtmf: async value => { keys = value; } });
+ const executor = new ToolExecutor({} as any);
+ f.deps.executeTool = executor.execute.bind(executor);
+ f.deps.model.stream = async function* () { yield { type: "tool-call", call: { id: "digits-1", name: "dial", arguments: '{"keys":"2"}' } }; };
+ try {
+  await f.runtime.start(); f.events.inputTranscript?.("For support press two."); f.events.delegation("menu");
+  await until(() => keys === "2"); assert.equal(f.classicStarts, 0);
+ } finally { f.runtime.dispose(); }
+});
