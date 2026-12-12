@@ -1,3 +1,4 @@
+import { audioRms } from "../speech/audio";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { ChatMessage, EngineDeps, ModelTool, SessionInit, ToolCall } from "../core/ports";
@@ -72,10 +73,13 @@ export class LiveRuntime implements VoiceRuntime {
     transcript: text => { if (!this.disposed && !this.blockedAudio) { this.outputText = (this.outputText + text).slice(-24000); this.transcript("assistant", text); } },
     audio: audio => {
      if (this.disposed || this.blockedAudio) return;
-     this.lastActivity = this.lastAudio = Date.now(); this.exchanged = true;
      this.init.send({ event: "media", streamSid: this.init.streamSid, media: { payload: audio } });
-     this.lastMark = `live-${randomUUID()}`;
-     this.init.send({ event: "mark", streamSid: this.init.streamSid, mark: { name: this.lastMark } });
+     // Live sends continuous PCMU, including silence; transport activity is not speech.
+     if (audioRms(Buffer.from(audio, "base64")) > 64) {
+      this.lastActivity = this.lastAudio = Date.now(); this.exchanged = true;
+      this.lastMark = `live-${randomUUID()}`;
+      this.init.send({ event: "mark", streamSid: this.init.streamSid, mark: { name: this.lastMark } });
+     }
     },
     delegation: id => { if (this.started && !this.disposed && !this.ending) void this.delegate(id); },
     usage: (value, done) => {
@@ -118,7 +122,7 @@ export class LiveRuntime implements VoiceRuntime {
   else if (this.init.agent.firstMessageMode === "assistant-speaks-first-with-model-generated-message") { this.injectContext("Generate the opening greeting now, using the assistant instructions and call context."); void this.delegate(`opening-${randomUUID()}`, null); }
  }
  handleInboundAudio(audio: string): void { if (this.fallback) this.fallback.handleInboundAudio(audio); else if (this.started && !this.disposed) this.client?.input(audio); }
- handleMark(name: string): void { if (this.fallback) this.fallback.handleMark(name); else if (name === this.lastMark) this.acknowledgedMark = name; }
+ handleMark(name: string): void { if (this.fallback) this.fallback.handleMark(name); else if (name === this.lastMark) { this.acknowledgedMark = name; } }
  handleDtmf(digit: string): void { if (this.fallback) this.fallback.handleDtmf(digit); else if (/^[0-9A-D*#]$/.test(digit)) { this.injectContext(`Caller pressed keypad ${digit}.`); void this.delegate(`keypad-${randomUUID()}`, null); } }
  injectContext(text: string): void {
   if (this.fallback) { this.fallback.injectContext(text); return; }
@@ -277,12 +281,20 @@ export class LiveRuntime implements VoiceRuntime {
   this.outputText = ""; const before = this.lastMark;
   this.client?.context("Deliver the following fixed message exactly as written, then remain silent and wait for the backend action.");
   this.client?.commentary(text, null);
+  this.init.trace.log("live.playback_wait_started", { exact, characters: text.length });
   await this.waitPlayback(signal, () => this.lastMark !== before && (exact ? normalize(this.outputText).includes(normalize(text)) : this.outputText.trim().length > 0));
  }
  private waitPlayback(signal: AbortSignal, ready = () => true): Promise<void> {
   return new Promise((resolve, reject) => {
    const began = Date.now();
-   const finish = (error?: Error) => { clearInterval(timer); signal.removeEventListener("abort", abort); this.life.signal.removeEventListener("abort", abort); error ? reject(error) : resolve(); };
+   let settled = false;
+   const finish = (error?: Error) => {
+    if (settled) return; settled = true;
+    this.init.trace.log(error ? "live.playback_unconfirmed" : "live.playback_completed", {
+     waitMs: Date.now() - began, textReady: ready(), markAcknowledged: this.lastMark === this.acknowledgedMark,
+     speechQuietMs: this.lastAudio ? Date.now() - this.lastAudio : 0, cancelled: signal.aborted || this.life.signal.aborted,
+    });
+    clearInterval(timer); signal.removeEventListener("abort", abort); this.life.signal.removeEventListener("abort", abort); error ? reject(error) : resolve(); };
    const abort = () => finish(new Error("Playback cancelled."));
    const timer = setInterval(() => {
     if (Date.now() - began > 30000) finish(new Error("Live playback could not be confirmed."));

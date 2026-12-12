@@ -235,3 +235,29 @@ test("Live keypad uses provider digit transport through the real executor", asyn
   await until(() => keys === "2"); assert.equal(f.classicStarts, 0);
  } finally { f.runtime.dispose(); }
 });
+
+test("continuous Live silence after a transfer announcement does not prevent carrier transfer", async () => {
+ const { ToolExecutor } = await import("../server/tools/executor");
+ const tool = { ...toolSchema.parse({
+  type: "transferCall", name: "connect", description: "Connect to support",
+  destinations: [{ id: "support", number: "+14155550123", description: "Support", message: "Connecting you now." }],
+ }), id: "transfer" };
+ const f = fixture({}, { tools: [tool] }); let transfers = 0;
+ const executor = new ToolExecutor({ transferCall: async () => { transfers++; } } as any);
+ f.deps.executeTool = executor.execute.bind(executor);
+ f.deps.model.stream = async function* () { yield { type: "tool-call", call: { id: "continuous-transfer", name: "connect", arguments: '{"destinationId":"support"}' } }; };
+ let silence: NodeJS.Timeout | undefined;
+ try {
+  await f.runtime.start(); f.events.inputTranscript?.("Transfer me to support."); f.events.delegation("transfer");
+  await until(() => f.commentary.length > 0);
+  f.events.audio(Buffer.alloc(800, 0).toString("base64")); f.events.transcript("Connecting you now.");
+  const speechMark = f.sent.findLast(m => m.event === "mark").mark.name;
+  silence = setInterval(() => f.events.audio(Buffer.alloc(800, 255).toString("base64")), 100);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  assert.equal(transfers, 0, "silent audio must not replace the speech playback acknowledgement");
+  f.runtime.handleMark(speechMark);
+  await until(() => transfers === 1);
+  assert.equal(f.sent.filter(m => m.event === "mark").length, 1, "continuous silence must not move the acknowledgement target");
+  assert.equal(f.classicStarts, 0);
+ } finally { clearInterval(silence); f.runtime.dispose(); }
+});
