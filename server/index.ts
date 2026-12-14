@@ -1,3 +1,5 @@
+import express from "express";
+import { whatsappGateway } from "./whatsapp/gateway";
 import "dotenv/config";
 import Redis from "ioredis";
 import { readiness } from "./runtime/health";
@@ -37,7 +39,7 @@ async function main() {
     deploymentRoutes(redis, `${env.GLOBAL_REDIS_PREFIX}:{calls}`, env.DEPLOYMENT_API_SECRET));
   const resourceTimer = setInterval(() => console.log("server.resources", JSON.stringify(resources.snapshot)), 60_000);
   resourceTimer.unref();
-  const publicServer = createServer(apps.publicApp);
+  const publicServer = createServer(express().use(whatsappGateway(db, pool)).use(apps.publicApp));
   attachWorkspaceMedia(publicServer, pool);
   publicServer.listen(env.PORT);
   const admin = apps.admin.listen(env.ADMIN_PORT, env.ADMIN_HOST);
@@ -51,14 +53,15 @@ async function main() {
         const tenant = mongo.db(env.WORKSPACE_DATABASE_FORMAT === "compact"
           ? workspaceIdentity(workspace.userId, { ...process.env, MONGODB_DATABASE: env.MONGODB_DATABASE }).database
           : workspace.database);
-        const [queued, pending, recordings, webhooks, interrupted] = await Promise.all([
+        const [queued, pending, recordings, webhooks, interrupted, whatsappPending] = await Promise.all([
           tenant.collection("call_requests").findOne({ phase: { $in: ["queued", "scheduled", "dialing"] } }),
           tenant.collection("calls").findOne({ storagePending: true }),
           tenant.collection("recording_requests").findOne({ state: { $in: ["requested", "starting", "started", "processing"] } }),
           tenant.collection("server_event_deliveries").findOne({ userId: workspace.userId, state: { $in: ["pending", "delivering"] } }),
           tenant.collection("calls").findOne({ status: { $nin: ["completed", "failed"] }, updatedAt: { $lt: Date.now() - 120_000 } }),
+          tenant.collection("whatsapp_events").findOne({ state: { $in: ["pending", "processing"] } }),
         ]);
-        if (!closing && (queued || pending || recordings || webhooks || interrupted)) {
+        if (!closing && (queued || pending || recordings || webhooks || interrupted || whatsappPending)) {
           try { await pool.get(workspace.userId, false); }
           catch { console.error("workspace.recovery_deferred"); }
         }

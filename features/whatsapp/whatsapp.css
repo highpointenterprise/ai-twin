@@ -1,0 +1,42 @@
+.wa-panel, .wa-content { display: grid; gap: 24px; }
+.wa-panel h2 { font-size: 21px; letter-spacing: -.035em; line-height: 1.35; margin: 12px 0; }
+.wa-panel p { line-height: 1.7; }
+.wa-card { padding: 26px; min-width: 0; }
+.wa-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.wa-field { display: grid; gap: 8px; font-size: 13px; margin: 18px 0; }
+.wa-panel input:not([type=checkbox]), .wa-panel select, .wa-panel textarea { width: 100%; min-width: 0; }
+.wa-toggle { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 13px; margin: 18px 0; }
+.wa-toggle input { accent-color: var(--accent-fill); }
+.wa-small { font-size: 12px; color: var(--muted-text); line-height: 1.6; }
+.wa-pill { border: 1px solid var(--border); border-radius: 999px; font-size: 11px; padding: 5px 10px; display: inline-block; }
+.wa-connection { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 36px; padding: 28px; align-items: center; }
+.wa-connect-actions { display: grid; gap: 10px; }
+.wa-connect-actions label { display: grid; gap: 8px; font-size: 13px; }
+.wa-guide { display: grid; grid-template-columns: minmax(230px, .9fr) minmax(0, 1.5fr); overflow: hidden; }
+.wa-guide aside { padding: 30px; background: var(--wash); }
+.wa-guide aside h2 { font-size: 26px; }
+.wa-guide ol { list-style: none; display: grid; gap: 14px; padding: 15px 0 0; }
+.wa-guide li { display: flex; align-items: center; gap: 12px; font-size: 13px; opacity: .6; }
+.wa-guide li[aria-current] { opacity: 1; font-weight: 600; }
+.wa-guide li span { border: 1px solid var(--border); border-radius: 50%; width: 24px; height: 24px; flex-shrink: 0; display: grid; place-items: center; }
+.wa-guide-content { display: flex; flex-direction: column; align-items: flex-start; padding: 34px; min-width: 0; }
+.wa-guide-content h2:focus { outline: 2px solid var(--accent-fill); outline-offset: 6px; }
+.wa-guide-content .wa-actions { width: 100%; justify-content: space-between; margin-top: auto; padding-top: 30px; }
+.wa-actions { display: flex; align-items: center; gap: 16px; margin-top: 20px; flex-wrap: wrap; font-size: 13px; }
+.wa-dismiss { margin-top: 12px; font-size: 12px; }
+.wa-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); overflow-x: auto; padding-bottom: 10px; }
+.wa-tabs button { background: transparent; color: var(--muted-text); border: 0; white-space: nowrap; padding: 10px 16px; border-radius: 10px; }
+.wa-tabs button[aria-selected=true] { background: var(--wash); color: var(--foreground); }
+.wa-section-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.wa-panel summary { cursor: pointer; font-size: 14px; }
+.wa-history { margin: 18px 0; }
+.wa-history > details { padding: 14px 0; border-top: 1px solid var(--border); }
+.wa-history > details > summary { display: flex; justify-content: space-between; gap: 20px; align-items: center; }
+.wa-history small { display: block; color: var(--muted-text); font-size: 11px; margin-top: 5px; }
+.wa-panel pre { overflow: auto; max-height: 360px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; font-size: 12px; background: var(--wash); white-space: pre-wrap; overflow-wrap: anywhere; }
+.wa-advanced { margin-top: 24px; }
+.wa-setup li { line-height: 1.7; margin: 10px 0; font-size: 13px; }
+.wa-setup code { overflow-wrap: anywhere; }
+@media(max-width:760px) { .wa-guide, .wa-grid, .wa-connection { grid-template-columns: 1fr; } .wa-guide aside, .wa-guide-content, .wa-card, .wa-connection { padding: 20px; } .wa-guide ol { display: none; } .wa-history > details > summary { align-items: flex-start; } }
+
+.wa-panel section.wa-guide { padding: 0; }

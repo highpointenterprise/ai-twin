@@ -3,6 +3,7 @@ export const groups = [
     { name: "Overview", icon: "grid", slug: "overview" },
     { name: "Assistants", icon: "wave", slug: "assistants" },
     { name: "Calls", icon: "phone", slug: "calls" },
+    { name: "WhatsApp Agent", icon: "phone", slug: "whatsapp" },
     { name: "Meetings", icon: "video", slug: "meetings" },
     { name: "Phone numbers", icon: "hash", slug: "phone-numbers" },
     { name: "Tools", icon: "tool", slug: "tools" },

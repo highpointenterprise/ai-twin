@@ -22,6 +22,7 @@ const CallsPanel = dynamic(() => import("@/app/components/calls-panel").then((mo
 const MeetingsPanel = dynamic(() => import("@/app/components/meetings-panel").then((module) => module.MeetingsPanel), { loading: PanelLoading });
 const DiagnosticsPanel = dynamic(() => import("@/app/components/diagnostics-panel").then((module) => module.DiagnosticsPanel), { loading: PanelLoading });
 const PhoneNumbersPanel = dynamic(() => import("@/app/components/phone-numbers/panel").then((module) => module.PhoneNumbersPanel), { loading: PanelLoading });
+const WhatsAppPanel = dynamic(() => import("@/features/whatsapp/panel").then(m => m.WhatsAppPanel), { loading: PanelLoading });
 const Settings = dynamic(() => import("@/features/dashboard/settings").then((module) => module.Settings), { loading: PanelLoading });
 
 export default function Dashboard({ user }: { user: { id: string } }) {
@@ -39,7 +40,7 @@ export default function Dashboard({ user }: { user: { id: string } }) {
   const [loadingNumbers, setLoadingNumbers] = useState(false);
   const [preferredFrom, setPreferredFrom] = useState("");
   const numbersRequest = useRef(0);
-  const needsWorkspace = section !== "Overview" && section !== "Account settings";
+  const needsWorkspace = section !== "Overview" && section !== "Account settings" && section !== "WhatsApp Agent";
   useEffect(() => {
     setError("");
     setNotice("");
@@ -108,6 +109,7 @@ export default function Dashboard({ user }: { user: { id: string } }) {
     setToolEdit(null);
     setNotice("Tool saved. Attach it to an assistant to use it on calls.");
   };
+  if (section === "WhatsApp Agent") return <WhatsAppPanel />;
   if (section === "Overview") return <Overview navigate={navigate} />;
   if (section === "Account settings") return <Settings onUser={updateAccount} />;
   return (

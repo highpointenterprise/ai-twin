@@ -58,6 +58,7 @@ import {
   type TwilioSettings,
 } from "../providers/twilio-settings";
 export interface HttpDeps {
+  whatsappRouter?: import("express").Router;
   queueStatus?: () => Promise<{ queued: number; active: number; limit: number }>;
   health?: () => Promise<import("../runtime/health").HealthReport>;
   enqueueCall?: (input: import("zod").infer<typeof callRequestSchema>, key?: string) => Promise<Record<string, unknown>>;
@@ -351,6 +352,7 @@ export const createAdminApp = (
       });
     }),
   );
+  if (d.whatsappRouter) app.use("/api/whatsapp", d.whatsappRouter);
   if (d.createCallRouter) app.use("/api/create-call", d.createCallRouter);
   if (d.apiKeysRouter) app.use("/api/api-keys", d.apiKeysRouter);
   if (d.callExportsRouter) app.use("/api/call-exports", d.callExportsRouter);

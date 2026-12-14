@@ -1,3 +1,6 @@
+import { WhatsAppService } from "./whatsapp/service";
+import { WhatsAppVoice } from "./whatsapp/voice";
+import { whatsappAdmin, whatsappPublic } from "./whatsapp/routes";
 import { createRuntimeSession } from "./voice/session";
 import { dashboardCallExports } from "./diagnostics/dashboard";
 import { limitedSynthesizer } from "./speech/limited";
@@ -308,7 +311,17 @@ async function main(): Promise<void> {
     avatars: createLiveAvatar,
     traces: new TraceStore(meetingJournal),
   });
+  const whatsapp = new WhatsAppService(db, mongo.db(env.AUTH_DATABASE), env.WORKSPACE_USER_ID, store, engine);
+  const whatsappVoice = new WhatsAppVoice(whatsapp, store, tools, { ...engine, executeTool: (tool, call, ctx) => executor.execute(tool, call, ctx) }, {
+    reserve: id => !draining && resources.canDispatch ? callState.reserve(`whatsapp:${id}`, Math.min(env.MAX_CONCURRENT_CALLS, 2)) : Promise.resolve(false),
+    renew: id => callState.reserve(`whatsapp:${id}`, Math.min(env.MAX_CONCURRENT_CALLS, 2)),
+    release: id => callState.release(`whatsapp:${id}`),
+  });
+  whatsapp.onCall = async call => { void track(whatsappVoice.event(call)).catch(() => logEvent("whatsapp.call_failed", {})); };
+  whatsapp.onDisconnect = () => whatsappVoice.close();
+  await whatsapp.initialize();
   const deps: HttpDeps = {
+    whatsappRouter: whatsappAdmin(whatsapp),
     dtmf,
     synthesize,
     health: readiness({ database: () => db.command({ ping: 1 }, { timeoutMS: 1500 }), redis: () => redis.ping(), resources: () => !draining && resources.healthy }),
@@ -364,7 +377,7 @@ async function main(): Promise<void> {
     traces,
     contexts,
   });
-  const publicServer = createServer(express().use(meetingTransport.router()).use(createRootApp(api, createPublicApp(deps))));
+  const publicServer = createServer(express().use(whatsappPublic(whatsapp)).use(meetingTransport.router()).use(createRootApp(api, createPublicApp(deps))));
   const meetingMedia = meetingTransport.attach(publicServer);
   const media = attachMediaServer(publicServer, {
     factory: (init) =>
@@ -434,13 +447,14 @@ async function main(): Promise<void> {
   const recordingTimer = setInterval(recoverRecordings, 30_000);
   recordingTimer.unref();
   const workspaceBusy = async () => {
-    const [recordingPending, webhooksPending, queued, pending] = await Promise.all([
+    const [recordingPending, webhooksPending, queued, pending, whatsappPending] = await Promise.all([
       db.collection("recording_requests").findOne({ state: { $in: ["requested", "starting", "started", "processing"] } }),
       serverEvents.outbox.pending(),
       db.collection("call_requests").findOne({ phase: { $in: ["queued", "scheduled", "dialing"] } }),
       db.collection("calls").findOne({ $or: [{ storagePending: true }, { status: { $nin: ["completed", "failed"] } }] }),
+      db.collection("whatsapp_events").findOne({ state: { $in: ["pending", "processing"] } }),
     ]);
-    return !!recordingPending || webhooksPending || !!queued || !!pending || background.size > 0 || registry.activeCount > 0 || deps.pendingCalls > 0 || pool.size > 0 || meetings.list().some(m => !["ended", "failed", "needs-login"].includes(m.phase));
+    return !!whatsappPending || whatsapp.busy || whatsappVoice.activeCount > 0 || !!recordingPending || webhooksPending || !!queued || !!pending || background.size > 0 || registry.activeCount > 0 || deps.pendingCalls > 0 || pool.size > 0 || meetings.list().some(m => !["ended", "failed", "needs-login"].includes(m.phase));
   };
   const activityTimer = setInterval(() => {
     void workspaceBusy().then(busy => process.send?.({ type: "activity", busy })).catch(() => {});
@@ -465,6 +479,8 @@ async function main(): Promise<void> {
         });
       const publicClosed = closeHttp(publicServer);
       const adminClosed = closeHttp(admin);
+      await whatsapp.stop();
+      await whatsappVoice.close();
       await meetings.shutdown();
       meetingMedia.close();
       warmTransfers.shutdown();
