@@ -17,7 +17,7 @@ import type {
   EngineDeps,
 } from "../server/core/ports";
 import { WarmTransferCoordinator } from "../server/transfers/coordinator";
-import { createConsultationSession } from "../server/transfers/consultation";
+import { createConsultationSession, consultationInit } from "../server/transfers/consultation";
 import { conferenceTwiml, holdTwiml, holdWav } from "../server/transfers/twiml";
 import type {
   TransferTool,
@@ -249,6 +249,8 @@ test("rejection restores full caller context and waits for resumed media confirm
   assert.match(resumed.history![0].content, /order 123/);
   assert.equal(resumed.history!.at(-1)?.role, "tool");
   assert.match(resumed.history!.at(-1)!.content, /declined/);
+  assert.match(resumed.brief, /"reason":"declined"/);
+  assert.match(resumed.brief, /Do not automatically retry/);
   assert.equal(resumed.deadline, f.snapshot.deadline);
   await f.service.resumed(id, "CA-caller");
   assert.equal(r.phase, "returned");
@@ -926,4 +928,27 @@ test("operator terminal callbacks notify call finalization", async (t) => {
   await until(() => service.get(id).operatorSid === "CA-operator");
   await service.operatorStatus(id, "CA-operator", "+14155550123", "completed");
   assert.ok(finalized.includes("CA-operator"));
+});
+
+test("Live recipient consultation receives caller context without caller-specific prompt overrides", async t => {
+ const f = setup(t);
+ f.snapshot.agent.voiceMode = "live";
+ f.snapshot.agent.liveConfig.speakerPrompt = "Original caller greeting only.";
+ f.snapshot.agent.liveConfig.reasonerPrompt = "Original caller workflow only.";
+ const id = f.start();
+ const r = f.service.get(id);
+ const init = consultationInit({
+  agent: r.snapshot.agent, callSid: "CA-operator", streamSid: "stream",
+  brief: "", trace: f.traces.for("CA-operator"), send() {},
+ }, r);
+ const { livePrompts } = await import("../server/voice/live-prompts");
+ const prompts = livePrompts(init);
+ assert.match(prompts.speaker, /order 123/);
+ assert.match(prompts.reasoner, /order 123/);
+ assert.match(prompts.speaker, /intended recipient, not to the original caller/);
+ assert.match(prompts.reasoner, /explicitly accepts/);
+ assert.match(prompts.speaker, /transferCancel/);
+ assert.doesNotMatch(prompts.speaker, /Original caller greeting only/);
+ assert.doesNotMatch(prompts.reasoner, /Original caller workflow only/);
+ assert.deepEqual(init.history, []);
 });

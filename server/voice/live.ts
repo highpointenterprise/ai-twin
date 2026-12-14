@@ -117,13 +117,26 @@ export class LiveRuntime implements VoiceRuntime {
    const since = this.state === "conversation" ? this.lastActivity : this.stateSince;
    if (!this.operation && now - since >= seconds * 1000) void this.endCall("silence-timeout");
   }, 250); this.watchdog.unref();
-  if (this.init.dtmfResume || this.history.length) { this.client.context("This is a resumed call. Do not repeat the opening. Wait for the next caller or menu response."); }
+  if (this.init.resumeTransferId) {
+   this.client.context("The warm transfer failed and the original caller is back. Explain the transfer outcome now using the supplied return message. Do not repeat the greeting or retry the transfer without a new explicit request.");
+   this.init.trace.log("warm.live_return_message", { transferId: this.init.resumeTransferId, endAfterMessage: !!this.init.endAfterFirstMessage });
+   try {
+    await this.speak(this.init.agent.firstMessage, this.life.signal, false);
+    if (this.init.endAfterFirstMessage) await this.endCall(this.init.fallbackEndedReason ?? "warm-transfer-fallback-ended");
+   } catch {
+    if (!this.disposed) {
+     this.init.trace.log("warm.live_return_message_unconfirmed", { transferId: this.init.resumeTransferId });
+     if (this.init.endAfterFirstMessage) await this.endCall("speech-provider-error");
+    }
+   }
+  }
+  else if (this.init.dtmfResume || this.history.length) { this.client.context("This is a resumed call. Do not repeat the opening. Wait for the next caller or menu response."); }
   else if (this.init.agent.firstMessageMode === "assistant-speaks-first") this.client.commentary(this.init.agent.firstMessage, null);
   else if (this.init.agent.firstMessageMode === "assistant-speaks-first-with-model-generated-message") { this.injectContext("Generate the opening greeting now, using the assistant instructions and call context."); void this.delegate(`opening-${randomUUID()}`, null); }
  }
- handleInboundAudio(audio: string): void { if (this.fallback) this.fallback.handleInboundAudio(audio); else if (this.started && !this.disposed) this.client?.input(audio); }
+ handleInboundAudio(audio: string): void { if (this.fallback) this.fallback.handleInboundAudio(audio); else if (this.started && !this.disposed && !this.init.endAfterFirstMessage) this.client?.input(audio); }
  handleMark(name: string): void { if (this.fallback) this.fallback.handleMark(name); else if (name === this.lastMark) { this.acknowledgedMark = name; } }
- handleDtmf(digit: string): void { if (this.fallback) this.fallback.handleDtmf(digit); else if (/^[0-9A-D*#]$/.test(digit)) { this.injectContext(`Caller pressed keypad ${digit}.`); void this.delegate(`keypad-${randomUUID()}`, null); } }
+ handleDtmf(digit: string): void { if (this.fallback) this.fallback.handleDtmf(digit); else if (!this.init.endAfterFirstMessage && /^[0-9A-D*#]$/.test(digit)) { this.injectContext(`Caller pressed keypad ${digit}.`); void this.delegate(`keypad-${randomUUID()}`, null); } }
  injectContext(text: string): void {
   if (this.fallback) { this.fallback.injectContext(text); return; }
   if (text.length > 4000) throw new Error("Runtime context is too long.");
@@ -151,14 +164,16 @@ export class LiveRuntime implements VoiceRuntime {
  private flushTranscript(): void {
   clearTimeout(this.transcriptTimer);
   if (!this.transcriptText || !this.transcriptRole) return;
-  this.history.push({ role: this.transcriptRole, content: this.transcriptText });
+  const previous = this.history.at(-1);
+  if (previous?.role === this.transcriptRole && !previous.toolCalls?.length) previous.content += this.transcriptText;
+  else this.history.push({ role: this.transcriptRole, content: this.transcriptText });
   this.init.trace.say(this.transcriptRole === "user" ? "caller" : "agent", this.transcriptText);
   this.transcriptText = ""; this.transcriptRole = undefined;
   if (this.history.length > 100) { const at = this.history.findIndex((m, i) => i > 30 && m.role === "user"); if (at > 0) this.history.splice(0, at); }
  }
  private async delegate(id: string, replyId: string | null = id): Promise<void> {
   if (id.startsWith("transcript-") && this.inputRevision <= this.analyzedRevision) return;
-  if (this.handled.has(id) || this.disposed || this.ending || this.waitingForCaller) return;
+  if (this.init.endAfterFirstMessage || this.handled.has(id) || this.disposed || this.ending || this.waitingForCaller) return;
   if (this.handled.size >= 2048) { await this.endCall("pipeline-error-live-delegation-limit"); return; }
   this.handled.add(id);
   if (this.operation) { this.queuedDelegation = { id, replyId }; this.client?.context("An operation is pending. Wait for its result; do not claim success."); return; }

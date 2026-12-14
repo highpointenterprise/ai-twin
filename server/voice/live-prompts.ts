@@ -15,6 +15,7 @@ export function livePrompts(init: SessionInit) {
  const tools = liveTools(init.tools);
  const catalog = modelTools(tools).map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters }));
  const controls = [
+  ...(init.resumeTransferId ? ["This session resumes the ORIGINAL caller after an unsuccessful warm transfer. Use the outcome in call context, preserve their earlier request, and explain the failure. Never claim the recipient refused unless the recorded reason is declined. Do not automatically retry a transfer."] : []),
   "Available backend tools (delegate when a request matches a tool description; do not merely announce an action): " + JSON.stringify(catalog),
   transferInstructions(tools),
   "Tool decisions use descriptions and conversation context, never an exact spoken transfer phrase. Do not invent destinations or claim that an action completed before receiving its result.",

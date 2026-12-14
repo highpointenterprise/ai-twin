@@ -261,3 +261,25 @@ test("continuous Live silence after a transfer announcement does not prevent car
   assert.equal(f.classicStarts, 0);
  } finally { clearInterval(silence); f.runtime.dispose(); }
 });
+
+for (const endAfterFirstMessage of [false, true]) test(`Live warm return explains failure with saved history (end after message: ${endAfterFirstMessage})`, async () => {
+ const f = fixture({ firstMessageMode: "assistant-speaks-first", firstMessage: "I couldn't connect the transfer." }, {
+  resumeTransferId: "warm-return", endAfterFirstMessage, fallbackEndedReason: "transfer-failed",
+  brief: "Caller asked about order 123. Warm transfer outcome: consultation-disconnected. Connected: false.",
+  history: [{ role: "user", content: "Please help with order 123." }],
+ });
+ let start: Promise<void> | undefined;
+ try {
+  start = f.runtime.start();
+  await until(() => f.commentary.length > 0);
+  assert.equal(f.commentary[0], "I couldn't connect the transfer.");
+  assert.match(f.instructions, /ORIGINAL caller/);
+  assert.match(f.instructions, /order 123/);
+  assert.deepEqual(f.ended, []);
+  f.events.audio("AAAA"); f.events.transcript("I couldn't connect the transfer.");
+  f.runtime.handleMark(f.sent.findLast(m => m.event === "mark").mark.name);
+  await start;
+  assert.deepEqual(f.ended, endAfterFirstMessage ? ["transfer-failed"] : []);
+  assert.equal(f.classicStarts, 0);
+ } finally { f.runtime.dispose(); await start; }
+});

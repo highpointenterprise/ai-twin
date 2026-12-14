@@ -478,6 +478,8 @@ export class WarmTransferCoordinator {
             firstMessageMode: "assistant-speaks-first",
             firstMessage: fallbackMessage,
           },
+          brief: `${r.snapshot.brief}
+Warm transfer outcome: ${JSON.stringify({ destination: r.destination.description || r.destination.id, reason: r.reason ?? "transfer-failed", connected: false })}. The original caller is back with you. Explain that the transfer did not complete. Only say the recipient declined when reason is declined; a disconnect or technical error is not evidence of refusal. Do not automatically retry; ask what the caller prefers next.`,
           history: settledHistory(
             r.snapshot.history,
             r.reason ?? "transfer-failed",
