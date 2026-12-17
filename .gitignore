@@ -3,7 +3,7 @@ node_modules
 .next-dev
 .env
 .env.*
-!.env.example
+.env.example
 server/.env
 server/.env.*
 !server/.env.example
