@@ -8,6 +8,7 @@ import type { EngineDeps } from "../core/ports";
 import type { AgentRepository } from "../store/agents";
 import { CallTrace } from "../observability/trace";
 import { MetaClient, exchangeCode, platformReady, transportReady, metaConfig } from "./meta";
+import { setupDiagnostics } from "./setup-diagnostics";
 export interface Connection { _id: string; wabaId: string; phoneNumberId: string; token?: string; displayNumber: string; verifiedName: string; connected: boolean; settings: WhatsAppSettings }
 export class WhatsAppService {
   readonly connections; readonly messages; readonly events;
@@ -37,7 +38,7 @@ export class WhatsAppService {
     return { connected: !!c?.connected, needsAttention: !!c?.token && !c.connected,
       ...(c?.token ? { phoneNumberId: c.phoneNumberId, displayNumber: c.displayNumber, verifiedName: c.verifiedName } : {}),
       settings: c?.settings ?? whatsappSettingsSchema.parse({}), guideStep: setup?.step ?? 0, guideCompletedAt: setup?.completedAt?.toISOString() ?? null,
-      platformReady: platformReady(), callingTransportReady: transportReady() };
+      platformReady: platformReady(), callingTransportReady: transportReady(), setupDiagnostics: setupDiagnostics() };
   }
   async saveGuide(step: number, complete: boolean) {
     if (complete && step !== whatsappGuide.length - 1) throw new HttpError(400, "Finish the guide first.");

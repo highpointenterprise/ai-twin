@@ -6,10 +6,15 @@ export const whatsappSettingsSchema = z.object({
   markRead: z.boolean().default(true), typingIndicator: z.boolean().default(true),
 }).strict();
 export type WhatsAppSettings = z.infer<typeof whatsappSettingsSchema>;
+export interface WhatsAppSetupDiagnostics {
+  checkedAt: string;
+  checks: { name: string; scope: "connection" | "voice"; ok: boolean; message: string }[];
+}
 export interface WhatsAppStatus {
   connected: boolean; needsAttention: boolean; phoneNumberId?: string; displayNumber?: string; verifiedName?: string;
   settings: WhatsAppSettings; guideStep: number; guideCompletedAt: string | null;
   platformReady: boolean; callingTransportReady: boolean;
+  setupDiagnostics?: WhatsAppSetupDiagnostics;
 }
 export const whatsappSendSchema = z.object({
   to: z.string().regex(/^\d{6,16}$/),
