@@ -1,4 +1,7 @@
 "use client";
+import { can } from "@/lib/organizations";
+import { TeamPanel } from "@/features/organizations/team";
+import { ActivityPanel } from "@/features/organizations/activity";
 import dynamic from "next/dynamic";
 import { LoadingBlock } from "@/components/ui/page-layout";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -26,7 +29,7 @@ const WhatsAppPanel = dynamic(() => import("@/features/whatsapp/panel").then(m =
 const Settings = dynamic(() => import("@/features/dashboard/settings").then((module) => module.Settings), { loading: PanelLoading });
 
 export default function Dashboard({ user }: { user: { id: string } }) {
-  const { section, navigate, guard: leaveGuard, updateAccount } = useDashboardShell();
+  const { user: account, section, navigate, guard: leaveGuard, updateAccount } = useDashboardShell();
   const [loadVersion, setLoadVersion] = useState(0);
   const [agents, setAgents] = useState<AgentConfig[]>([]);
   const [tools, setTools] = useState<ToolConfig[]>([]);
@@ -40,7 +43,7 @@ export default function Dashboard({ user }: { user: { id: string } }) {
   const [loadingNumbers, setLoadingNumbers] = useState(false);
   const [preferredFrom, setPreferredFrom] = useState("");
   const numbersRequest = useRef(0);
-  const needsWorkspace = section !== "Overview" && section !== "Account settings" && section !== "WhatsApp Agent";
+  const needsWorkspace = !["Team", "Activity", "Help"].includes(section) && section !== "Overview" && section !== "Account settings" && section !== "WhatsApp Agent";
   useEffect(() => {
     setError("");
     setNotice("");
@@ -109,6 +112,9 @@ export default function Dashboard({ user }: { user: { id: string } }) {
     setToolEdit(null);
     setNotice("Tool saved. Attach it to an assistant to use it on calls.");
   };
+  if (section === "Team") return <TeamPanel />;
+  if (section === "Activity") return <ActivityPanel />;
+  if (section === "Help") return <section className="workspace-main organization-panel"><h1>Workspace help</h1><p>Use the email menu in the sidebar to create or switch organizations. Every organization has separate assistants, tools, numbers, and API keys.</p><p>Administrators manage members in Team and review changes in Activity. Ask an organization administrator if a control is unavailable.</p><p>Manage your password, email, authenticator, and sessions in Account settings. Invitation links require signing in with the invited email.</p></section>;
   if (section === "WhatsApp Agent") return <WhatsAppPanel />;
   if (section === "Overview") return <Overview navigate={navigate} />;
   if (section === "Account settings") return <Settings onUser={updateAccount} />;
@@ -116,6 +122,7 @@ export default function Dashboard({ user }: { user: { id: string } }) {
     <div className={section === "Assistants" ? "workspace-main" : "workspace-main legacy-content"}>
         {section === "Assistants" ? (
           <AssistantsWorkspace
+            access={account.organization}
             agents={agents}
             tools={tools}
             loaded={loaded}
@@ -139,7 +146,7 @@ export default function Dashboard({ user }: { user: { id: string } }) {
             <div className="section-head">
               <h2>{section}</h2>
               {section === "Tools" && loaded && (
-                <Button onClick={() => setToolEdit("new")}>
+                <Button disabled={!can(account.organization, "tools")} title="Requires tool editing permission" onClick={() => setToolEdit("new")}>
                   + Create tool
                 </Button>
               )}
@@ -215,12 +222,14 @@ export default function Dashboard({ user }: { user: { id: string } }) {
                         <div className="row">
                           <button
                             className="ghost"
+                            disabled={!can(account.organization, "tools")} title="Requires tool editing permission"
                             onClick={() => setToolEdit(t)}
                           >
                             Edit tool
                           </button>
                           <button
                             className="text-button"
+                            disabled={!can(account.organization, "tools")} title="Requires tool editing permission"
                             onClick={() =>
                               void api(`/tools/${t.id}`, "DELETE")
                                 .then(() =>
@@ -243,7 +252,7 @@ export default function Dashboard({ user }: { user: { id: string } }) {
                         Create transfers, navigate IVRs, or connect your own
                         functions.
                       </p>
-                      <button onClick={() => setToolEdit("new")}>
+                      <button disabled={!can(account.organization, "tools")} onClick={() => setToolEdit("new")}>
                         Create your first tool
                       </button>
                     </section>
@@ -268,7 +277,7 @@ export default function Dashboard({ user }: { user: { id: string } }) {
                 }}
               />
             )}
-            {section === "API keys" && <ApiKeysPanel userId={user.id} agents={agents} numbers={numbers} />}
+            {section === "API keys" && <ApiKeysPanel readOnly={!can(account.organization, "apiKeys")} userId={account.organization?.id || user.id} agents={agents} numbers={numbers} />}
             {section === "Usage & costs" && <BillingPanel />}
             {section === "Calls" && (
               <CallsPanel

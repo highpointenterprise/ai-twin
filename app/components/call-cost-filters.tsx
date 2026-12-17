@@ -1,4 +1,5 @@
 "use client";
+import { scopedFetch } from "@/app/components/api";
 import { useEffect, useRef, useState } from "react";
 import type { AgentConfig, CallRecord } from "@/lib/types";
 import { callCostCsvHeader, callCostCsvRow, type CallCostTotals } from "@/lib/call-cost-report";
@@ -36,7 +37,7 @@ export function CallCostFilters({ agents, query, onChange }: { agents: AgentConf
    do {
     const search = new URLSearchParams(query); search.set("limit", "100");
     if (cursor) search.set("cursor", cursor);
-    const response = await fetch(`/api/backend/calls?${search}`, { signal: abort.signal, cache: "no-store" });
+    const response = await scopedFetch(`/api/backend/calls?${search}`, { signal: abort.signal, cache: "no-store" });
     if (!response.ok) throw new Error("Cannot export call costs.");
     const calls = await response.json() as CallRecord[];
     for (const call of calls) {

@@ -1,3 +1,4 @@
+import { organizationRoutes } from "../server/organizations/routes";
 import { randomBytes, randomUUID } from "node:crypto";
 import { MongoClient } from "mongodb";
 import type { AuthMail } from "../server/auth/mail";
@@ -31,6 +32,7 @@ export async function authFixture(overrides?: (db: import("mongodb").Db) => Prom
     pendingCalls: 0,
     ...(overrides ? await overrides(db) : {}),
   }, { router: createAuthRouter(store, clientSecret, { configured: true, enqueue: async item => { mail.push(item); } }), requireUser: requireUser(store) });
+  app.use("/api/organizations", organizationRoutes(store, { configured: true, enqueue: async item => { mail.push(item); } }));
   const server = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => server.once("listening", resolve));
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;

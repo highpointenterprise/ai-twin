@@ -1,3 +1,4 @@
+import { can, type Access } from "../../../../lib/organizations";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Collection, Db } from "mongodb";
 import type { RequestHandler } from "express";
@@ -13,12 +14,15 @@ import {
 const KEY_PREFIX = "twk_";
 
 export interface Principal {
+  actorId?: string;
+  access?: Access;
   keyId: string;
   orgId: string;
   name: string;
 }
 
 interface ApiKeyDocument {
+  issuedBy?: string;
   _id: string;
   orgId: string;
   name: string;
@@ -52,15 +56,16 @@ export class ApiKeyStore {
         orgId: this.orgId,
         revokedAt: { $exists: false },
       }))
-        await this.directory.register(key.hash, this.orgId, key._id, key.authVersion || 0);
+        await this.directory.register(key.hash, this.orgId, key._id, key.authVersion || 0, key.issuedBy);
   }
 
-  async issue(name: string): Promise<{ id: string; key: string }> {
+  async issue(name: string, issuedBy?: string): Promise<{ id: string; key: string }> {
     const key = `${KEY_PREFIX}${randomBytes(32).toString("base64url")}`;
     const id = randomUUID();
-    const authVersion = await this.directory?.version(this.orgId) || 0;
+    const authVersion = await this.directory?.version(issuedBy || this.orgId) || 0;
     await this.keys.insertOne({
       authVersion,
+      ...(issuedBy ? { issuedBy } : {}),
       _id: id,
       orgId: this.orgId,
       name: name.slice(0, 80),
@@ -69,13 +74,15 @@ export class ApiKeyStore {
       createdAt: new Date().toISOString(),
     });
     try {
-      await this.directory?.register(digest(key), this.orgId, id, authVersion);
+      await this.directory?.register(digest(key), this.orgId, id, authVersion, issuedBy);
     } catch (error) {
       await this.keys.deleteOne({ _id: id, orgId: this.orgId });
       throw error;
     }
     return { id, key };
   }
+
+  async audit(actorId: string, action: string, item: string) { await this.directory?.audit(this.orgId, actorId, action, item); }
 
   async list(after?: string) {
     const authVersion = await this.directory?.version(this.orgId) || 0;
@@ -87,12 +94,13 @@ export class ApiKeyStore {
       .sort({ _id: 1 })
       .limit(101)
       .toArray();
+    const versions = new Map(await Promise.all([...new Set(rows.map(key => key.issuedBy || this.orgId))].map(async id => [id, await this.directory?.version(id) || 0] as const)));
     return {
       keys: rows
         .slice(0, 100)
         .map(({ _id, orgId: _orgId, hash: _hash, ...key }) => ({
           id: _id,
-          invalidated: (key.authVersion || 0) !== authVersion,
+          invalidated: (key.authVersion || 0) !== (versions.get(key.issuedBy || this.orgId) ?? authVersion),
           ...key,
         })),
       nextCursor: rows.length > 100 ? rows[99]._id : null,
@@ -125,7 +133,10 @@ export class ApiKeyStore {
       revokedAt: { $exists: false },
     });
     if (!document) return undefined;
+    const identity = await this.directory?.access(token);
+    if (this.directory && !identity) return undefined;
     const principal: Principal = {
+      ...(identity || {}),
       keyId: document._id,
       orgId: document.orgId,
       name: document.name,
@@ -182,6 +193,11 @@ export const authenticate =
         throw new ApiError(429, "Rate limit exceeded.", {
           "retry-after": String(Math.ceil(budget.retryAfterMs / 1000)),
         });
+      if (principal.access && principal.access.role !== "admin" && !["GET", "HEAD"].includes(req.method)) {
+        const path = req.originalUrl.split("?")[0];
+        const allowed = /^\/tool(?:\/|$)/.test(path) ? can(principal.access, "tools") : /^\/assistant(?:\/|$)/.test(path) ? ["assistants", "settings", "prompts"].every(p => can(principal.access!, p as import("../../../../lib/organizations").Permission)) : false;
+        if (!allowed) throw new ApiError(403, "This API key's issuer does not have permission for this operation.");
+      }
       res.locals.principal = principal;
       next();
     } catch (error) {

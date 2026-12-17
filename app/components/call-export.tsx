@@ -1,4 +1,5 @@
 "use client";
+import { scopedFetch } from "@/app/components/api";
 import { useEffect, useRef, useState } from "react";
 import type { AgentConfig } from "../../lib/types";
 import { writeCallExport } from "../../lib/dashboard-call-export";
@@ -26,7 +27,7 @@ export function CallExport({ agents, selected }: { agents: AgentConfig[]; select
       const browser = window as Window & { showSaveFilePicker?: Picker };
       const handle = await browser.showSaveFilePicker?.({ suggestedName: name });
       const read = async <T,>(path: string): Promise<T> => {
-        const response = await fetch("/api/backend/call-exports" + path, { signal, cache: "no-store" });
+        const response = await scopedFetch("/api/backend/call-exports" + path, { signal, cache: "no-store" });
         if (!response.ok) throw new Error("Could not read call logs (HTTP " + response.status + ").");
         return response.json();
       };

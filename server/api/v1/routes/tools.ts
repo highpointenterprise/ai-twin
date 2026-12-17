@@ -13,11 +13,12 @@ export interface ToolRouteDependencies {
   orgId: string;
 }
 
-export const toolRoutes = ({ registry, listing, assistants, orgId }: ToolRouteDependencies): Router => {
+export const toolRoutes = ({ registry, listing, assistants, orgId }: ToolRouteDependencies, audit?: (actor: string, action: string, item: string) => Promise<void>): Router => {
   const router = Router();
 
   router.post("/", asyncRoute(async (req, res) => {
     const saved = await registry.save(toToolInput(toolBodySchema.parse(req.body ?? {})));
+    await audit?.(res.locals.principal.actorId || orgId, "tool.created", saved.id);
     res.status(201).json(toApiTool(saved as ToolDocument, orgId));
   }));
 
@@ -36,6 +37,7 @@ export const toolRoutes = ({ registry, listing, assistants, orgId }: ToolRouteDe
     const current = await registry.get(id);
     const merged = mergeTool(current, req.body ?? {});
     const saved = await registry.save(toToolInput(merged, current), id);
+    await audit?.(res.locals.principal.actorId || orgId, "tool.updated", id);
     res.json(toApiTool(saved as ToolDocument, orgId));
   }));
 
@@ -44,6 +46,7 @@ export const toolRoutes = ({ registry, listing, assistants, orgId }: ToolRouteDe
     const current = (await registry.get(id)) as ToolDocument;
     if (await assistants.usesTool(id)) throw conflict("Tool is attached to an assistant. Detach it first.");
     await registry.delete(id);
+    await audit?.(res.locals.principal.actorId || orgId, "tool.deleted", id);
     res.json(toApiTool(current, orgId));
   }));
 

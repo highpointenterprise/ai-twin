@@ -1,4 +1,5 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { OrganizationStore } from "../organizations/store";
+import { createHmac, randomInt, randomBytes, randomUUID } from "node:crypto";
 import { MongoServerError, type Collection, type Db, type Filter } from "mongodb";
 import { SESSION_IDLE_MS, SESSION_MAX_AGE, type AuthSession, type AuthUser } from "../../lib/auth";
 import { hashPassword, passwordNeedsUpgrade, verifyPassword } from "./password";
@@ -7,7 +8,7 @@ type Action = "verify" | "reset" | "email";
 interface Link { hash: string; expiresAt: Date; email?: string }
 interface UserDocument {
   _id: string; name: string; email: string; passwordHash: string; createdAt: Date;
-  emailVerifiedAt?: Date; disabledAt?: Date; authVersion?: number;
+  activeOrganizationId?: string; googleSubject?: string; emailVerifiedAt?: Date; disabledAt?: Date; authVersion?: number;
   verify?: Link; reset?: Link; emailChange?: Link;
   mfaSecret?: string; mfaLastStep?: number; recoveryHashes?: string[];
   mfaPending?: { secret: string; expiresAt: Date };
@@ -22,15 +23,20 @@ export class AuthError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 export class AuthStore {
+  readonly organizations: OrganizationStore;
   private readonly users: Collection<UserDocument>;
   private readonly sessions: Collection<SessionDocument>;
   private readonly attempts: Collection<AttemptDocument>;
   constructor(private readonly db: Db, private readonly encryptionKey = process.env.CREDENTIAL_ENCRYPTION_KEY || "") {
+    this.organizations = new OrganizationStore(db);
     this.users = db.collection("users"); this.sessions = db.collection("user_sessions"); this.attempts = db.collection("auth_attempts");
   }
   async initialize() {
     await Promise.all([
+      this.organizations.initialize(),
+      this.db.collection("verification_codes").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
       this.users.createIndex({ email: 1 }, { unique: true }),
+      this.users.createIndex({ googleSubject: 1 }, { unique: true, partialFilterExpression: { googleSubject: { $type: "string" } } }),
       this.sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
       this.sessions.createIndex({ userId: 1, createdAt: -1 }),
       this.attempts.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
@@ -42,7 +48,7 @@ export class AuthStore {
   async signup(input: { name: string; email: string; password: string }): Promise<AuthUser> {
     const u: UserDocument = { _id: randomUUID(), name: input.name, email: input.email, passwordHash: await hashPassword(input.password), createdAt: new Date(), authVersion: 0 };
     try { await this.users.insertOne(u); } catch (e) { if (e instanceof MongoServerError && e.code === 11000) throw new DuplicateEmailError(); throw e; }
-    await this.audit(u._id, "account.created"); return publicUser(u);
+    await this.audit(u._id, "account.created"); await this.organizations.ensureDefault(publicUser(u)); return publicUser(u);
   }
   private async secondFactor(u: UserDocument, code?: string) {
     if (!u.mfaSecret) return;
@@ -53,7 +59,7 @@ export class AuthStore {
       : await this.users.updateOne({ ...filter, mfaSecret: u.mfaSecret, recoveryHashes: digest(code.replaceAll("-", "").toLowerCase()) }, { $pull: { recoveryHashes: digest(code.replaceAll("-", "").toLowerCase()) } });
     if (!r.modifiedCount) throw new AuthError(401, "Invalid or already used security code.", "MfaInvalid");
   }
-  async login(email: string, password: string, code?: string, userAgent = ""): Promise<AuthSession | null> {
+  async login(email: string, password: string, code?: string, userAgent = "", remember = true): Promise<AuthSession | null> {
     const u = await this.users.findOne({ email }), valid = await verifyPassword(password, u?.passwordHash);
     if (!u || !valid || u.disabledAt) { if (u) await this.audit(u._id, "login.failed"); return null; }
     if (!u.emailVerifiedAt) throw new AuthError(403, "Verify your email before signing in.", "EmailNotVerified");
@@ -61,11 +67,15 @@ export class AuthStore {
     if (passwordNeedsUpgrade(u.passwordHash)) {
       await this.users.updateOne({ ...versionFilter(u), passwordHash: u.passwordHash }, { $set: { passwordHash: await hashPassword(password) } });
     }
-    const token = opaqueToken(), now = new Date(), expiresAt = new Date(now.getTime() + SESSION_MAX_AGE * 1000);
+    return this.createSession(u, userAgent, remember);
+  }
+  private async createSession(u: UserDocument, userAgent = "", remember = true): Promise<AuthSession> {
+    await this.organizations.ensureDefault(publicUser(u));
+    const token = opaqueToken(), now = new Date(), expiresAt = new Date(now.getTime() + (remember ? SESSION_MAX_AGE : 12 * 3600) * 1000);
     await this.sessions.insertOne({ _id: digest(token), id: randomUUID(), userId: u._id, authVersion: u.authVersion || 0, expiresAt, createdAt: now, lastSeenAt: now, userAgent: userAgent.slice(0, 200) });
     const excess = await this.sessions.find({ userId: u._id }).sort({ createdAt: -1 }).skip(20).project<{ _id: string }>({ _id: 1 }).toArray();
     if (excess.length) await this.sessions.deleteMany({ _id: { $in: excess.map(s => s._id) } });
-    await this.audit(u._id, "login.succeeded"); return { user: publicUser(u), token, expiresAt: expiresAt.toISOString() };
+    await this.audit(u._id, "login.succeeded"); return { user: await this.withOrganization(u), token, expiresAt: expiresAt.toISOString() };
   }
   async userForSession(token: string): Promise<AuthUser | null> {
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
@@ -74,7 +84,66 @@ export class AuthStore {
     const u = await this.users.findOne({ _id: s.userId, disabledAt: { $exists: false }, emailVerifiedAt: { $type: "date" } });
     if (!u || s.authVersion !== (u.authVersion || 0)) return null;
     if (s.lastSeenAt.getTime() < Date.now() - 60000) await this.sessions.updateOne({ _id: s._id }, { $set: { lastSeenAt: new Date() } });
-    return publicUser(u);
+    return this.withOrganization(u);
+  }
+  private async withOrganization(u: UserDocument): Promise<AuthUser> {
+    await this.organizations.ensureDefault(publicUser(u));
+    let organization;
+    try { organization = await this.organizations.context(u._id, u.activeOrganizationId || u._id); }
+    catch (e) { if (!(e instanceof AuthError) || e.status !== 403) throw e; organization = await this.organizations.context(u._id, u._id); }
+    return { ...publicUser(u), organization };
+  }
+  async switchOrganization(userId: string, id: string) {
+    const organization = await this.organizations.context(userId, id);
+    await this.users.updateOne({ _id: userId }, { $set: { activeOrganizationId: id } });
+    return organization;
+  }
+  async migrateOrganizations() {
+    let migrated = 0;
+    for await (const user of this.users.find({})) { await this.organizations.ensureDefault(publicUser(user)); migrated++; }
+    return { migrated };
+  }
+  async issueCode(email: string) {
+    const id = opaqueToken(), code = String(randomInt(0, 1000000)).padStart(6, "0");
+    const budget = await this.allowAttempt(`verify-cooldown:${email}`, 1, 60000);
+    if (!budget.allowed) { const e = new AuthError(429, "Wait before requesting another code."); e.retryAfter = budget.retryAfter; throw e; }
+    const user = await this.users.findOne({ email, disabledAt: { $exists: false }, emailVerifiedAt: { $exists: false } });
+    if (user) {
+      await this.db.collection("verification_codes").deleteMany({ userId: user._id });
+      await this.db.collection("verification_codes").insertOne({ challenge: digest(id), userId: user._id, authVersion: user.authVersion || 0, hash: this.codeHash(id, code), attempts: 0, expiresAt: new Date(Date.now() + 600000) });
+    }
+    return { challengeId: id, mail: user ? { email, token: code, action: "code" as const } : undefined };
+  }
+  private codeHash(id: string, code: string) { return createHmac("sha256", this.encryptionKey).update(`${id}:${code}`).digest("hex"); }
+  async verifyCode(id: string, code: string): Promise<AuthSession> {
+    const codes = this.db.collection("verification_codes");
+    const challenge = await codes.findOneAndUpdate({ challenge: digest(id), attempts: { $lt: 5 }, expiresAt: { $gt: new Date() } }, { $inc: { attempts: 1 } }, { returnDocument: "after" });
+    if (!challenge || challenge.hash !== this.codeHash(id, code)) throw new AuthError(400, "This code is incorrect or expired. Request another code.");
+    const consumed = await codes.deleteOne({ _id: challenge._id, hash: challenge.hash });
+    if (!consumed.deletedCount) throw new AuthError(400, "This code has already been used.");
+    const u = await this.users.findOneAndUpdate({ _id: challenge.userId, disabledAt: { $exists: false }, emailVerifiedAt: { $exists: false }, authVersion: challenge.authVersion }, { $set: { emailVerifiedAt: new Date() }, $unset: { verify: "" } }, { returnDocument: "after" });
+    if (!u) throw new AuthError(400, "This code is no longer valid.");
+    await this.audit(u._id, "email.verified");
+    return this.createSession(u);
+  }
+  async googleLogin(identity: { sub: string; email: string; name: string }): Promise<AuthSession> {
+    let u = await this.users.findOne({ googleSubject: identity.sub }) ?? await this.users.findOne({ email: identity.email });
+    if (u?.disabledAt || u?.mfaSecret) throw new AuthError(403, "Use your password and authenticator to sign in to this account.");
+    if (u && !u.emailVerifiedAt) {
+      // A pre-registered password must not survive verified ownership from Google.
+      await this.users.updateOne(versionFilter(u), { $set: { passwordHash: await hashPassword(opaqueToken()), emailVerifiedAt: new Date(), googleSubject: identity.sub }, $inc: { authVersion: 1 }, $unset: { verify: "", reset: "" } });
+      u = await this.users.findOne({ _id: u._id });
+    } else if (!u) {
+      try { const created = await this.signup({ name: identity.name, email: identity.email, password: opaqueToken() }); await this.users.updateOne({ _id: created.id }, { $set: { emailVerifiedAt: new Date(), googleSubject: identity.sub } }); }
+      catch (e) { if (!(e instanceof DuplicateEmailError)) throw e; throw new AuthError(409, "Please sign in again."); }
+      u = await this.users.findOne({ email: identity.email });
+    }
+    if (!u || u.googleSubject && u.googleSubject !== identity.sub) throw new AuthError(403, "Google account does not match.");
+    if (!u.googleSubject) {
+      const linked = await this.users.updateOne({ ...versionFilter(u), googleSubject: { $exists: false } }, { $set: { googleSubject: identity.sub } });
+      if (!linked.modifiedCount) throw new AuthError(409, "Account changed. Please sign in again.");
+    }
+    return this.createSession(u);
   }
   async revokeSession(token: string) { await this.sessions.deleteOne({ _id: digest(token) }); }
   async listSessions(userId: string, token: string) {

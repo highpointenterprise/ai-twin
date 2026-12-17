@@ -1,4 +1,5 @@
 "use client";
+import { can, type Access } from "@/lib/organizations";
 import { LiveSettings } from "./live-settings";
 import { PersonalityPacks } from "./personality-packs";
 import { CopyValue } from "../copy-value";
@@ -9,6 +10,7 @@ import { AssistantSettings, type SettingsPanel } from "./settings";
 import { SettingsDrawer } from "./settings-drawer";
 import { SummaryCard } from "./summary-card";
 export function AssistantEditor({
+  access,
   value: a,
   onChange,
   tools,
@@ -18,6 +20,7 @@ export function AssistantEditor({
   id,
   onDiscard,
 }: {
+  access?: Access;
   value: AgentInput;
   onChange: (a: AgentInput) => void;
   tools: ToolConfig[];
@@ -27,6 +30,7 @@ export function AssistantEditor({
   id?: string;
   onDiscard: () => void;
 }) {
+  const settingsAllowed = can(access, "settings"), promptsAllowed = can(access, "prompts"), nameAllowed = can(access, "assistants");
   const [view, setView] = useState<"Assistant" | "Tools" | "Advanced">(
     "Assistant",
   );
@@ -75,10 +79,11 @@ export function AssistantEditor({
           </button>
         ))}
       </nav>
-      <fieldset className="assistant-content" disabled={busy}>
+      {access?.role !== "admin" && <p className="organization-permission-note">Only fields allowed by your organization permissions can be edited. Ask an administrator to change your access.</p>}
+      <fieldset className="assistant-content" disabled={busy || !(settingsAllowed || promptsAllowed || nameAllowed)}>
         {view === "Assistant" ? (
           <>
-            <LiveSettings value={a} onChange={onChange} />
+            <LiveSettings settingsReadOnly={!settingsAllowed} promptsReadOnly={!promptsAllowed} value={a} onChange={onChange} />
 
             {a.voiceMode !== "live" && <div className="assistant-summaries">
               <SummaryCard
@@ -89,25 +94,26 @@ export function AssistantEditor({
                     : "Flux English"
                 }
                 detail="Deepgram · Smart endpointing"
-                onEdit={() => setPanel("Transcriber")}
+                onEdit={() => settingsAllowed && setPanel("Transcriber")}
               />
               <SummaryCard
                 title="Model"
                 value={a.model}
                 detail={`Temperature · ${a.temperature}`}
-                onEdit={() => setPanel("Model")}
+                onEdit={() => settingsAllowed && setPanel("Model")}
               />
               <SummaryCard
                 title="Voice"
                 value={a.voiceId || "Choose a voice"}
                 detail={`ElevenLabs · ${a.voice.model.replaceAll("_", " ")}`}
-                onEdit={() => setPanel("Voice")}
+                onEdit={() => settingsAllowed && setPanel("Voice")}
               />
             </div>}
             <section className="assistant-card">
               <label>
                 Assistant name
                 <input
+                  disabled={!nameAllowed}
                   value={a.name}
                   onChange={(e) => set("name", e.target.value)}
                   required
@@ -121,6 +127,7 @@ export function AssistantEditor({
               <label>
                 System prompt
                 <textarea
+                  disabled={!promptsAllowed}
                   id="assistant-prompt"
                   aria-label="System prompt"
                   rows={10}
@@ -136,11 +143,12 @@ export function AssistantEditor({
               </p>
             </section>
             </>}
-            <PersonalityPacks value={a} onChange={onChange} />
+            <fieldset disabled={!promptsAllowed}><PersonalityPacks value={a} onChange={onChange} /></fieldset>
             {a.voiceMode !== "live" && <section className="assistant-card">
               <label>
                 First message mode
                 <select
+                  disabled={!settingsAllowed}
                   aria-label="First message mode"
                   value={a.firstMessageMode}
                   onChange={(e) =>
@@ -165,6 +173,7 @@ export function AssistantEditor({
                 <label>
                   First message
                   <textarea
+                    disabled={!promptsAllowed}
                     id="assistant-first-message"
                     aria-label="First message"
                     rows={3}
@@ -184,14 +193,14 @@ export function AssistantEditor({
             </section>}
           </>
         ) : (
-          <div className="assistant-card">
+          <fieldset disabled={!settingsAllowed} className="assistant-card">
             <AssistantSettings
               value={a}
               onChange={onChange}
               tools={tools}
               tab={view}
             />
-          </div>
+          </fieldset>
         )}
       </fieldset>
       {panel && (

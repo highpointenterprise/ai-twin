@@ -16,6 +16,7 @@ export function AccountActionForm({ action }: { action: Action }) {
   const [invalid, setInvalid] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [challengeId, setChallengeId] = useState("");
   const [inbox, setInbox] = useState("");
   const [checking, setChecking] = useState(true);
   const locked = useRef(false);
@@ -60,7 +61,7 @@ export function AccountActionForm({ action }: { action: Action }) {
           setInvalid(true);
           setToken(null);
         } else setError("We couldn’t complete your request. Try again shortly.");
-      } else if (requestLink && verify) setInbox(email);
+      } else if (requestLink && verify) { const body = await response.json(); setChallengeId(body.challengeId); setInbox(email); }
       else {
         setNotice(requestLink ? "If an account can receive a reset link, we’ll send it to that address." : reset ? "Password updated. Sign in with your new password." : "Email confirmed. You can sign in now.");
         setToken(null);
@@ -72,7 +73,7 @@ export function AccountActionForm({ action }: { action: Action }) {
     }
   }
 
-  if (inbox) return <VerificationInbox email={inbox} changeEmail={() => setInbox("")} />;
+  if (inbox) return <VerificationInbox challengeId={challengeId} email={inbox} changeEmail={() => setInbox("")} />;
   const validate = (schema: typeof emailSchema | typeof passwordSchema) => (value: string) => {
     const parsed = schema.safeParse(value);
     return parsed.success || parsed.error.issues[0].message;

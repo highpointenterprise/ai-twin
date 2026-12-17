@@ -30,7 +30,9 @@ export function keyManagementRoutes(
     "/",
     asyncRoute(async (req, res) => {
       const { name } = nameSchema.parse(req.body);
-      res.status(201).json(await keys.issue(name));
+      const issued = await keys.issue(name, res.locals.user.id);
+      await keys.audit(res.locals.user.id, "apikey.created", issued.id);
+      res.status(201).json(issued);
     }),
   );
   router.patch(
@@ -39,6 +41,7 @@ export function keyManagementRoutes(
       const id = idSchema.parse(req.params.id),
         { name } = nameSchema.parse(req.body);
       if (!(await keys.rename(id, name))) throw notFound("API key not found.");
+      await keys.audit(res.locals.user.id, "apikey.updated", id);
       res.json({ id, name });
     }),
   );
@@ -47,6 +50,7 @@ export function keyManagementRoutes(
     asyncRoute(async (req, res) => {
       if (!(await keys.revoke(idSchema.parse(req.params.id))))
         throw notFound("API key not found.");
+      await keys.audit(res.locals.user.id, "apikey.revoked", req.params.id);
       res.status(204).end();
     }),
   );

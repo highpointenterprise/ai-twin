@@ -1,4 +1,5 @@
 "use client";
+import { scopedFetch } from "@/app/components/api";
 import { useEffect, useState } from "react";
 import type {
   AgentConfig,
@@ -58,7 +59,7 @@ export function CallsPanel({
     const tab = window.open("about:blank", "_blank");
     if (tab) tab.opener = null;
     try {
-      const response = await fetch(
+      const response = await scopedFetch(
         `/api/backend/calls/${encodeURIComponent(sid)}/artifacts/${kind}`,
       );
       if (response.status === 404) {
@@ -92,7 +93,7 @@ export function CallsPanel({
       if (loading || disposed) return;
       loading = true;
       try {
-        const response = await fetch(
+        const response = await scopedFetch(
           `/api/backend/calls?limit=50&${costQuery}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
         );
         if (!response.ok) throw new Error("Cannot load call history.");

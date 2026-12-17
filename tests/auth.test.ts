@@ -29,6 +29,7 @@ test("authentication API with durable MongoDB sessions", { skip: !process.env.TE
   });
   const input = { name: "Test User", email: "USER@Example.com", password: "A secure test password" };
   let session: AuthSession;
+  let challengeId: string;
 
   await t.test("dashboard endpoints reject missing and forged sessions before returning data", async () => {
     for (const path of ["/api/agents", "/api/health", "/api/settings/twilio", "/api/calls", "/api/v1/auth/session", "/api/v1/auth/account"]) {
@@ -48,7 +49,9 @@ test("authentication API with durable MongoDB sessions", { skip: !process.env.TE
     assert.equal((await post("signup", { ...input, email: { $ne: null } })).status, 400);
     const response = await post("signup", input);
     assert.equal(response.status, 202);
-    assert.deepEqual(Object.keys(await response.json()), ["message"]);
+    const signup = await response.json();
+    challengeId = signup.challengeId;
+    assert.deepEqual(Object.keys(signup), ["message", "challengeId", "retryAfter"]);
     const stored = await db.collection("users").findOne({ email: "user@example.com" });
     assert.equal((await post("login", input)).status, 403);
     assert.match(stored!.passwordHash, /^scrypt\$/);
@@ -56,14 +59,14 @@ test("authentication API with durable MongoDB sessions", { skip: !process.env.TE
   });
 
   await t.test("duplicate emails including case variants are rejected atomically", async () => {
-    assert.equal((await post("signup", { ...input, email: " user@example.com " })).status, 202);
+    assert.equal((await post("signup", { ...input, email: " user@example.com " })).status, 429);
     const attempts = await Promise.all([post("signup", { ...input, email: "race@example.com" }), post("signup", { ...input, email: "RACE@example.com" })]);
-    assert.deepEqual(attempts.map((r) => r.status).sort(), [202, 202]);
+    assert.deepEqual(attempts.map((r) => r.status).sort(), [202, 429]);
   });
 
-  await t.test("verification links are required and single use", async () => {
+  await t.test("verification codes are required and single use", async () => {
     const message = fixture.mail.filter(m => m.email === "user@example.com").at(-1)!;
-    const attempts = await Promise.all([post("verify-email", { token: message.token }), post("verify-email", { token: message.token })]);
+    const attempts = await Promise.all([post("verify-code", { challengeId, verificationCode: message.token }), post("verify-code", { challengeId, verificationCode: message.token })]);
     assert.deepEqual(attempts.map(r => r.status).sort(), [200, 400]);
     assert.equal(await db.collection("users").countDocuments({ email: "race@example.com" }), 1);
   });

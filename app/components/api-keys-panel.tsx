@@ -20,8 +20,10 @@ type KeyList = {
 };
 function KeyRow({
   item,
+  readOnly = false,
   changed,
 }: {
+  readOnly?: boolean;
   item: Key;
   changed: () => Promise<void>;
 }) {
@@ -62,10 +64,10 @@ function KeyRow({
             onChange={(e) => setName(e.target.value)}
             required
             maxLength={80}
-            disabled={busy || !!item.revokedAt}
+            disabled={readOnly || busy || !!item.revokedAt}
           />
         </label>
-        <button disabled={busy || !!item.revokedAt || name === item.name}>
+        <button disabled={readOnly || busy || !!item.revokedAt || name === item.name}>
           Save name
         </button>
         <span>
@@ -80,19 +82,19 @@ function KeyRow({
         (confirm ? (
           <div className="row">
             <span>Revoking blocks new API requests immediately.</span>
-            <button disabled={busy} onClick={() => void update("DELETE")}>
+            <button disabled={readOnly || busy} onClick={() => void update("DELETE")}>
               Confirm revoke
             </button>
             <button
               className="ghost"
-              disabled={busy}
+              disabled={readOnly || busy}
               onClick={() => setConfirm(false)}
             >
               Cancel
             </button>
           </div>
         ) : (
-          <button className="ghost" onClick={() => setConfirm(true)}>
+          <button disabled={readOnly} title="Requires API key management permission" className="ghost" onClick={() => setConfirm(true)}>
             Revoke key
           </button>
         ))}
@@ -106,10 +108,12 @@ function KeyRow({
 }
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 export function ApiKeysPanel({
+  readOnly = false,
   userId,
   agents,
   numbers,
 }: {
+  readOnly?: boolean;
   userId: string;
   agents: AgentConfig[];
   numbers: PhoneNumberView[];
@@ -205,7 +209,7 @@ export function ApiKeysPanel({
             placeholder="Production server"
           />
         </label>
-        <button disabled={busy || !name.trim()}>Generate API key</button>
+        <button disabled={readOnly || busy || !name.trim()}>Generate API key</button>
       </form>
       {secret && (
         <section className="fields" aria-label="New API key">
@@ -222,7 +226,7 @@ export function ApiKeysPanel({
         </p>
       )}
       {data?.keys.map((key) => (
-        <KeyRow key={key.id} item={key} changed={() => load()} />
+        <KeyRow readOnly={readOnly} key={key.id} item={key} changed={() => load()} />
       ))}
       {data && !data.keys.length && <p>No API keys yet.</p>}
       {data?.nextCursor && (

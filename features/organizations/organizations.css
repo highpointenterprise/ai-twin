@@ -1,0 +1,11 @@
+.organization-menu {position:relative;margin:0 12px 16px;min-width:0;}
+.organization-menu summary {cursor:pointer;padding:10px;border:1px solid var(--border);border-radius:10px;}
+.organization-menu summary strong,.organization-menu summary small {display:block;overflow:hidden;text-overflow:ellipsis;font-size:12px;}
+.organization-options {position:absolute;z-index:40;top:100%;left:0;width:280px;max-height:70vh;overflow:auto;box-shadow:var(--shadow);display:grid;gap:8px;}
+.organization-panel {display:grid;gap:20px;max-width:1100px;padding:28px;}
+.access-editor {display:grid;gap:8px;border:0;padding:12px 0;}
+.organization-table {overflow:auto;}
+.organization-table table {width:100%;border-collapse:collapse;}
+.organization-table th,.organization-table td {padding:12px;text-align:left;border-bottom:1px solid var(--border);font-size:13px;}
+.organization-table small {display:block;color:var(--muted-text);}
+.organization-permission-note {padding:12px 20px;background:var(--surface);border-bottom:1px solid var(--border);font-size:13px;}

@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import express, { Router, type ErrorRequestHandler, type RequestHandler } from "express";
 import { z, ZodError } from "zod";
-import { actionTokenSchema, changeEmailSchema, changePasswordSchema, emailRequestSchema, loginSchema, profileSchema, proofSchema, resetPasswordSchema, signupSchema } from "../../lib/auth";
+import { verificationCodeSchema, actionTokenSchema, changeEmailSchema, changePasswordSchema, emailRequestSchema, loginSchema, profileSchema, proofSchema, resetPasswordSchema, signupSchema } from "../../lib/auth";
 import type { MailQueue } from "./mail";
 import { AuthError, AuthStore, DuplicateEmailError } from "./store";
 
@@ -13,14 +13,19 @@ export function requireUser(store: AuthStore, workspaceUserId?: string): Request
     try {
       const token = bearer(req.get("authorization"));
       const user = token ? await store.userForSession(token) : null;
-      if (!user || (workspaceUserId && user.id !== workspaceUserId)) {
+      if (!user) {
         res.set("WWW-Authenticate", "Bearer").status(401).json({ error: "Sign in to continue." });
         return;
       }
+      const selected = req.get("x-organization-id") || user.organization?.id || user.id;
+      if (!z.string().uuid().safeParse(selected).success || (workspaceUserId && selected !== workspaceUserId)) { res.status(403).json({ error: "Organization access denied." }); return; }
+      user.organization = await store.organizations.context(user.id, selected);
+      res.locals.organizationId = selected;
       res.locals.user = user;
       res.locals.sessionToken = token;
       next();
-    } catch {
+    } catch (error) {
+      if (error instanceof AuthError) { res.status(error.status).json({ error: error.message }); return; }
       res.status(503).json({ error: "Authentication is temporarily unavailable." });
     }
   };
@@ -68,7 +73,18 @@ export function createAuthRouter(store: AuthStore, clientSecret: string, mail?: 
     if (!timingSafeEqual(secretHash, supplied)) throw new AuthError(401, "Invalid authentication client.");
     if (!req.is("application/json")) throw new AuthError(415, "Content-Type must be application/json.");
     next();
-  }), express.json({ limit: "4kb", strict: true }));
+  }), (req, res, next) => express.json({ limit: req.path === "/google" ? "20kb" : "4kb", strict: true })(req, res, next));
+  router.post("/google", handle(async (req, res) => {
+    await limit(`google:${req.ip}`, 30);
+    const { idToken } = z.object({ idToken: z.string().min(20).max(16000) }).strict().parse(req.body);
+    const { verifyGoogleIdentity } = await import("./google");
+    res.json(await store.googleLogin(await verifyGoogleIdentity(idToken)));
+  }));
+  router.post("/verify-code", handle(async (req, res) => {
+    await limit(`verify-code:${req.ip}`, 40);
+    const d = verificationCodeSchema.parse(req.body);
+    res.json(await store.verifyCode(d.challengeId, d.verificationCode));
+  }));
   const schemas = { signup: signupSchema, login: loginSchema, "forgot-password": emailRequestSchema, "resend-verification": emailRequestSchema, "verify-email": actionTokenSchema, "reset-password": resetPasswordSchema, "confirm-email": actionTokenSchema };
   for (const action of Object.keys(schemas) as (keyof typeof schemas)[]) {
     router.post(`/${action}`, handle(async (req, res) => {
@@ -82,13 +98,18 @@ export function createAuthRouter(store: AuthStore, clientSecret: string, mail?: 
           try { await store.signup(signupSchema.parse(input)); } catch (e) { if (!(e instanceof DuplicateEmailError)) throw e; }
         }
         const purpose = action === "forgot-password" ? "reset" : "verify";
+        if (purpose === "verify") {
+          const issued = await store.issueCode(emailRequestSchema.parse(input).email);
+          if (issued.mail) await mail!.enqueue(issued.mail);
+          res.status(202).json({ message: "If your account is eligible, a code has been sent.", challengeId: issued.challengeId, retryAfter: 60 }); return;
+        }
         const link = await store.issueLink(emailRequestSchema.parse(input).email, purpose);
         if (link) await mail!.enqueue({ ...link, action: purpose });
         res.status(202).json({ message: "If your account is eligible, you will receive an email with the next steps." }); return;
       }
       if (action === "login") {
         const d = loginSchema.parse(input);
-        const session = await store.login(d.email, d.password, d.code, req.get("x-auth-client-agent") || req.get("user-agent") || "");
+        const session = await store.login(d.email, d.password, d.code, req.get("x-auth-client-agent") || req.get("user-agent") || "", d.remember ?? true);
         if (!session) throw new AuthError(401, "Invalid email or password.");
         res.json(session); return;
       }

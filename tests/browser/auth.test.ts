@@ -77,7 +77,7 @@ test("login and signup across a separate Next.js frontend and Mongo-backed API",
 
   await t.test("signup works on mobile and enters the protected dashboard", async () => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("link", { name: "Create an account" }).click();
+    await page.getByRole("link", { name: /Don’t have an account/ }).click();
     await page.getByLabel("Full name").fill("Browser User");
     await page.getByLabel("Email address").fill(email);
     await page.getByLabel("Password", { exact: true }).fill(password);
@@ -130,9 +130,9 @@ test("login and signup across a separate Next.js frontend and Mongo-backed API",
     await page.getByRole("button", { name: "Next", exact: true }).click();
     await page.getByText("6–9 of 9 calls", { exact: true }).waitFor();
     await page.getByLabel("Profile menu").click();
-    await page.getByLabel("Appearance").selectOption("dark");
+    await page.getByRole("combobox", { name: "Appearance" }).selectOption("dark");
     assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
-    await page.getByLabel("Appearance").selectOption("system");
+    await page.getByRole("combobox", { name: "Appearance" }).selectOption("system");
     await page.getByLabel("Profile menu").click();
     await page.keyboard.press("Control+k");
     const palette = page.getByRole("dialog", { name: "Search workspace" });
@@ -165,6 +165,7 @@ test("login and signup across a separate Next.js frontend and Mongo-backed API",
   });
 
   await t.test("duplicate signup and incorrect login show useful errors", async () => {
+    await fixture.db.collection("auth_attempts").deleteMany({});
     await page.goto(`${base}/signup`);
     await page.getByLabel("Full name").fill("Duplicate User");
     await page.getByLabel("Email address").fill(email.toUpperCase());
@@ -172,7 +173,7 @@ test("login and signup across a separate Next.js frontend and Mongo-backed API",
     await page.getByRole("checkbox", { name: /terms of service/i }).check();
     await page.getByLabel("Confirm password").fill(password);
     await page.getByRole("button", { name: "Create account", exact: true }).click();
-    await page.getByRole("heading", { name: "Check your inbox" }).waitFor();
+    await page.getByRole("heading", { name: "Verify your email" }).waitFor();
     await page.getByRole("link", { name: "Back to sign in" }).click();
     await page.getByRole("heading", { name: "Welcome back" }).waitFor();
     await page.getByLabel("Email address").fill(email);
@@ -198,7 +199,7 @@ test("login and signup across a separate Next.js frontend and Mongo-backed API",
       }
     };
     const settings = async () => {
-      await page.waitForURL(`${base}/dashboard`);
+      await page.waitForURL(url => ["/dashboard", "/admin"].includes(url.pathname));
       await page.goto(`${base}/dashboard/settings`);
       await page.getByRole("heading", { name: "Active sessions", exact: true }).waitFor();
     };
@@ -254,7 +255,7 @@ test("login and signup across a separate Next.js frontend and Mongo-backed API",
     await page.getByLabel("Email address").fill(email.toUpperCase());
     await page.getByLabel("Password", { exact: true }).fill(password);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.waitForURL(`${base}/dashboard`);
+    await page.waitForURL(url => ["/dashboard", "/admin"].includes(url.pathname));
     await page.getByLabel("Profile menu").waitFor();
     await fixture.db.collection("user_sessions").updateMany({}, { $set: { expiresAt: new Date(0) } });
     assert.equal((await context.request.get(`${base}/api/backend/agents`)).status(), 401);
