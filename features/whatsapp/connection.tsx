@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/app/components/api";
+import { WhatsAppSetupDiagnosticsPanel } from "./setup-diagnostics";
 import type { WhatsAppStatus } from "@/lib/whatsapp";
 type Signup = {
   state: string;
@@ -189,6 +190,7 @@ export function WhatsAppConnection({
     }
   }
   return (
+    <>
     <section className="surface wa-connection">
       <div>
         <span className="wa-pill">
@@ -246,12 +248,13 @@ export function WhatsAppConnection({
         )}
         {!status.platformReady && (
           <p className="wa-small">
-            The platform’s Meta app setup must be completed before customers can
-            connect.
+            Connect is disabled because the running backend reports incomplete Meta configuration. See Setup diagnostics below.
           </p>
         )}
         {error && <p role="alert">{error}</p>}
       </div>
     </section>
+    <WhatsAppSetupDiagnosticsPanel status={status} onChange={onChange} />
+    </>
   );
 }
