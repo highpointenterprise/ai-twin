@@ -29,12 +29,12 @@ export const createApiRouter = (deps: ApiRouterDependencies): Router => {
   const phone = phoneNumberRoutes(deps.phoneNumbers);
   router.use(prefixes, requestContext, authenticate(deps.keys, deps.callState), requireJson, jsonBody);
   router.use("/campaign", deps.diagnostics);
-  router.use("/assistant", assistantRoutes(deps.assistants));
+  router.use("/assistant", assistantRoutes(deps.assistants, (actor, action, item) => deps.keys.audit(actor, action, item)));
   router.use("/create-call", simpleCallRoutes(deps.calls, deps.campaigns));
   router.use("/call", callRoutes(deps.calls, deps.campaigns));
   router.use("/phone-number", phone.v1);
   router.use("/v2/phone-number", phone.v2);
-  router.use("/tool", toolRoutes(deps.tools));
+  router.use("/tool", toolRoutes(deps.tools, (actor, action, item) => deps.keys.audit(actor, action, item)));
   router.use(prefixes, (_req, _res, next) => next(notFound("API endpoint not found.")));
   router.use(prefixes, apiErrorHandler);
   return router;

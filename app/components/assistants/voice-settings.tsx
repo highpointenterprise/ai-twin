@@ -1,4 +1,5 @@
 "use client";
+import { scopedFetch } from "@/app/components/api";
 import { useEffect, useRef, useState } from "react";
 import type { AgentInput } from "../../../lib/types";
 import { deliveryTags, expressiveVoice, voiceModels } from "../../../lib/voice";
@@ -41,7 +42,7 @@ export function VoiceSettings({
     setError("");
     setPreview("");
     try {
-      const response = await fetch("/api/backend/voices/preview", {
+      const response = await scopedFetch("/api/backend/voices/preview", {
         method: "POST",
         signal: controller.signal,
         headers: { "Content-Type": "application/json" },

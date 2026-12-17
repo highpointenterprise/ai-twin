@@ -4,7 +4,7 @@ import type { AgentInput } from "@/lib/types";
 import type { liveSettings } from "@/server/voice/settings";
 import { api } from "../api";
 type Registry = ReturnType<typeof liveSettings>;
-export function LiveSettings({ value, onChange }: { value: AgentInput; onChange(value: AgentInput): void }) {
+export function LiveSettings({ value, onChange, settingsReadOnly = false, promptsReadOnly = false }: { settingsReadOnly?: boolean; promptsReadOnly?: boolean; value: AgentInput; onChange(value: AgentInput): void }) {
  const [models, setModels] = useState<string[]>([]);
  const [registry, setRegistry] = useState<Registry>();
  const [error, setError] = useState("");
@@ -17,7 +17,7 @@ export function LiveSettings({ value, onChange }: { value: AgentInput; onChange(
   return () => { active = false; };
  }, [value.voiceMode, attempt]);
  return <section className="assistant-card" aria-label="Voice mode settings">
-  <label>Voice mode<select aria-label="Voice mode" value={value.voiceMode ?? "classic"} onChange={event => onChange({ ...value, voiceMode: event.target.value as AgentInput["voiceMode"] })}>
+  <label>Voice mode<select disabled={settingsReadOnly} aria-label="Voice mode" value={value.voiceMode ?? "classic"} onChange={event => onChange({ ...value, voiceMode: event.target.value as AgentInput["voiceMode"] })}>
    <option value="classic">Classic</option><option value="live">Live</option>
   </select></label>
   {value.voiceMode === "live" && <>
@@ -26,11 +26,11 @@ export function LiveSettings({ value, onChange }: { value: AgentInput; onChange(
    {registry && <div className="live-editor-layout">
     <div className="live-prompt-fields">
      {(["speakerPrompt", "reasonerPrompt"] as const).map(key => <label key={key}>{key === "speakerPrompt" ? "Speaker prompt" : "Reasoner prompt"}
-      <textarea aria-label={key === "speakerPrompt" ? "Speaker prompt" : "Reasoner prompt"} rows={12} maxLength={16000} value={value.liveConfig[key]} placeholder={value.systemPrompt} onChange={event => onChange({ ...value, liveConfig: { ...value.liveConfig, [key]: event.target.value } })} />
+      <textarea disabled={promptsReadOnly} aria-label={key === "speakerPrompt" ? "Speaker prompt" : "Reasoner prompt"} rows={12} maxLength={16000} value={value.liveConfig[key]} placeholder={value.systemPrompt} onChange={event => onChange({ ...value, liveConfig: { ...value.liveConfig, [key]: event.target.value } })} />
       <small>{key === "speakerPrompt" ? "Role, conversation goals, delivery and how to respond to callers." : "Business rules, reasoning, factual context and tool decisions."} Empty overrides inherit the saved system prompt.</small>
      </label>)}
     </div><aside aria-label="Live model settings">
-    <div className="settings-grid">{registry.settings.map(field => {
+    <fieldset disabled={settingsReadOnly} className="settings-grid">{registry.settings.map(field => {
      const key = field.key as keyof AgentInput["liveConfig"];
      const current = value.liveConfig[key];
      const update = (next: string | number | boolean) => onChange({ ...value, liveConfig: { ...value.liveConfig, [key]: next } });
@@ -41,7 +41,7 @@ export function LiveSettings({ value, onChange }: { value: AgentInput; onChange(
        : <input list={key === "backendModel" ? "live-reasoner-models" : undefined} aria-label={field.label} required maxLength={field.maxLength} value={String(current)} onChange={event => update(event.target.value)} />}
       <small>{field.help}</small>
      </label>{key === "voice" && <LiveOpening value={value} onChange={onChange} />}</div>;
-    })}</div>
+    })}</fieldset>
     <datalist id="live-reasoner-models">{models.map(model => <option key={model} value={model} />)}</datalist>
     </aside></div>}
    {registry && <>

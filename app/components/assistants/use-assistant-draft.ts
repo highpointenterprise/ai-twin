@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { newAssistantInput } from "@/lib/assistant-defaults";
 import { assistantSchema } from "@/lib/config";
 import type { AgentConfig, AgentInput } from "@/lib/types";
 import { api } from "../api";
@@ -40,11 +41,7 @@ export function useAssistantDraft(
   function select(agent?: AgentConfig) {
     if (!canLeave()) return;
     const input = assistantSchema.parse(
-      agent ?? {
-        name: "New assistant",
-        systemPrompt:
-          "You are a helpful voice assistant. Be concise and use attached tools when appropriate.",
-      },
+      agent ?? newAssistantInput(),
     );
     setSelected(agent?.id ?? "");
     setDraft(input);

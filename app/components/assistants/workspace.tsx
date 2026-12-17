@@ -1,10 +1,12 @@
 "use client";
+import { can, type Access } from "@/lib/organizations";
 import { useEffect, useState, type MutableRefObject } from "react";
 import type { AgentConfig } from "@/lib/types";
 import type { ToolConfig } from "@/lib/config";
 import { AssistantEditor } from "./editor";
 import { useAssistantDraft } from "./use-assistant-draft";
 export function AssistantsWorkspace({
+  access,
   agents,
   tools,
   loaded,
@@ -14,6 +16,7 @@ export function AssistantsWorkspace({
   leaveGuard,
   missing,
 }: {
+  access?: Access;
   agents: AgentConfig[];
   tools: ToolConfig[];
   loaded: boolean;
@@ -23,6 +26,7 @@ export function AssistantsWorkspace({
   leaveGuard: MutableRefObject<() => boolean>;
   missing: string[];
 }) {
+  const createAllowed = can(access, "assistants");
   const state = useAssistantDraft(agents, onSaved);
   const [search, setSearch] = useState("");
   useEffect(() => {
@@ -45,7 +49,7 @@ export function AssistantsWorkspace({
         <div className="assistant-list-controls">
           <button
             type="button"
-            disabled={!loaded || state.busy}
+            disabled={!loaded || state.busy || !createAllowed} title="Requires assistant creation permission"
             onClick={() => {
               state.select();
               setSearch("");
@@ -116,6 +120,7 @@ export function AssistantsWorkspace({
         ) : state.draft ? (
           <AssistantEditor
             key={state.selected || "new"}
+            access={access}
             value={state.draft}
             onChange={state.setDraft}
             tools={tools}
@@ -135,7 +140,7 @@ export function AssistantsWorkspace({
               Choose a transcriber, model, and voice. Then give your assistant
               its instructions.
             </p>
-            <button type="button" onClick={() => state.select()}>
+            <button type="button" disabled={!createAllowed} title="Ask an administrator for assistant editing permissions" onClick={() => state.select()}>
               Create assistant
             </button>
           </div>

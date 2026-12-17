@@ -8,24 +8,26 @@ import { loginSchema, signupSchema } from "@/lib/auth";
 import { safeNext } from "@/lib/navigation";
 import { PasswordField } from "./password-field";
 import { VerificationInbox } from "./verification-inbox";
+import { GoogleButton } from "./google-button";
 import { CodeEntry } from "./code-entry";
 
-type Fields = { name: string; email: string; password: string; confirmPassword: string; terms: boolean };
+type Fields = { name: string; email: string; password: string; confirmPassword: string; terms: boolean; remember: boolean };
 const rateLimited = "Too many attempts. Wait a few minutes and try again.";
 
-export function AuthForm({ mode, registered, expired, next }: { mode: "login" | "signup"; registered?: boolean; expired?: boolean; next?: string }) {
+export function AuthForm({ mode, registered, expired, next, googleEnabled, oauthError }: { googleEnabled?: boolean; oauthError?: string; mode: "login" | "signup"; registered?: boolean; expired?: boolean; next?: string }) {
   const signup = mode === "signup";
   const { register, handleSubmit, setError, getValues, control, formState: { errors, isSubmitting } } = useForm<Fields>({
     mode: "onTouched",
-    defaultValues: { name: "", email: "", password: "", confirmPassword: "", terms: false },
+    defaultValues: { name: "", email: "", password: "", confirmPassword: "", terms: false, remember: true },
   });
   const password = useWatch({ control, name: "password" });
   const locked = useRef(false);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(oauthError ? "Google sign-in could not be completed. Try again or use your password." : "");
+  const [challengeId, setChallengeId] = useState("");
   const [code, setCode] = useState("");
   const [mfa, setMfa] = useState(false);
   const [registeredEmail, setRegisteredEmail] = useState("");
-  if (registeredEmail) return <VerificationInbox email={registeredEmail} changeEmail={() => setRegisteredEmail("")} />;
+  if (registeredEmail) return <VerificationInbox challengeId={challengeId} email={registeredEmail} changeEmail={() => setRegisteredEmail("")} />;
 
   const schema = signup ? signupSchema : loginSchema;
   async function submit(fields: Fields) {
@@ -44,18 +46,20 @@ export function AuthForm({ mode, registered, expired, next }: { mode: "login" | 
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(input.data),
         });
-        if (response.ok) setRegisteredEmail(input.data.email);
+        if (response.ok) { const result = await response.json(); setChallengeId(result.challengeId); setRegisteredEmail(input.data.email); }
         else setMessage(response.status === 429 ? rateLimited : "We couldn’t create your account. Check your details and try again.");
         return;
       }
       const result = await signIn("credentials", { ...input.data, code, redirect: false, callbackUrl: "/dashboard" });
       if (result?.ok && !result.error) {
-        window.location.replace(safeNext(next));
+        const user = await fetch("/api/account").then(r => r.json());
+        window.location.replace(sessionStorage.getItem("organization-invitation") ? "/invite" : next && next !== "/dashboard" ? safeNext(next) : user.user?.organization?.role === "admin" ? "/admin" : "/dashboard");
         return;
       }
       if (result?.error === "MfaRequired" || result?.error === "MfaInvalid") {
         setMfa(true);
         setMessage(result.error === "MfaInvalid" ? "That code didn’t work. Try a fresh code." : "");
+      } else if (result?.error === "EmailNotVerified") { setRegisteredEmail(input.data.email); setChallengeId("");
       } else {
         setMessage(result?.error === "RateLimited" || result?.status === 429 ? rateLimited : "We couldn’t sign you in. Check your details or use the account recovery links below.");
       }
@@ -78,15 +82,17 @@ export function AuthForm({ mode, registered, expired, next }: { mode: "login" | 
 
   return <>
     <h1>{mfa ? "Confirm it’s you" : signup ? "Create your account" : "Welcome back"}</h1>
-    <p className="muted">{mfa ? "Enter a code from your authenticator app." : signup ? "Set up your AI Twin workspace." : "Sign in to your AI Twin workspace."}</p>
+    <p className="muted">{mfa ? "Enter a code from your authenticator app." : signup ? "Set up your Zynapt AI workspace." : "Sign in to your Zynapt AI workspace."}</p>
     {expired && <p className="notice" role="status">Your session expired. Sign in to continue.</p>}
-    {registered && <p className="notice" role="status">Check your inbox for a verification link.</p>}
+    {registered && <p className="notice" role="status">Check your inbox for a verification code.</p>}
+    {!mfa && <GoogleButton enabled={!!googleEnabled} />}
     <form className="auth-form" noValidate onSubmit={handleSubmit(submit)} aria-busy={isSubmitting}>
       <fieldset disabled={isSubmitting} className="form-fields">
         <div hidden={mfa}>
           {signup && field("name")}
           {field("email")}
           <PasswordField field={register("password", { validate: (value) => { const parsed = schema.shape.password.safeParse(value); return parsed.success || parsed.error.issues[0].message; } })} fresh={signup} password={password} error={errors.password?.message} />
+          {!signup && <label className="checkbox"><input type="checkbox" {...register("remember")} />Keep me signed in</label>}
           {signup && <>
             <label className="form-field">Confirm password<input type="password" autoComplete="new-password" maxLength={128} aria-invalid={Boolean(errors.confirmPassword)} aria-describedby={errors.confirmPassword ? "signup-confirm-error" : undefined} {...register("confirmPassword", { validate: (value) => value === getValues("password") || "Your passwords do not match." })} />
             {errors.confirmPassword && <span role="alert" className="field-error" id="signup-confirm-error">{errors.confirmPassword.message}</span>}</label>
@@ -94,11 +100,11 @@ export function AuthForm({ mode, registered, expired, next }: { mode: "login" | 
         </div>
         {mfa && <><CodeEntry code={code} setCode={setCode} /><button type="button" className="quiet" onClick={() => { setMfa(false); setCode(""); setMessage(""); }}>Back to sign in</button></>}
         {message && <p className="field-error" role="alert">{message}</p>}
-        <button className="primary" type="submit" disabled={isSubmitting || (mfa && !code.trim())}>{isSubmitting ? "Please wait…" : mfa ? "Verify code" : signup ? "Create account" : "Sign in"}</button>
+        <button className="primary" type="submit" disabled={isSubmitting || (mfa && !code.trim())}>{isSubmitting ? signup ? "Creating…" : "Signing in…" : mfa ? "Verify code" : signup ? "Create account" : "Sign in"}</button>
       </fieldset>
     </form>
     <div className="auth-links">
-      {signup ? <Link href="/login">Already have an account? Sign in</Link> : <><Link href="/forgot-password">Forgot password?</Link><Link href="/verify-email">Verify email</Link><Link href="/signup">Create an account</Link></>}
+      {signup ? <Link href="/login">Already have an account? Sign in</Link> : <><Link href="/forgot-password">Forgot password?</Link><Link href="/verify-email">Verify email</Link><Link href="/signup">Don’t have an account? Sign up</Link></>}
     </div>
   </>;
 }

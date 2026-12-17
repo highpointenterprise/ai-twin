@@ -1,3 +1,4 @@
+import { organizationRoutes } from "../organizations/routes";
 import express from "express";
 import { verifyMeetingWebhook } from "../meetings/managed-auth";
 import { healthHandler, type HealthReport } from "../runtime/health";
@@ -39,9 +40,11 @@ export function createWorkspaceGateway(auth: AuthStore, secret: string, pool: Wo
   admin.get("/health", healthHandler(checkHealth ?? (async () => ({ ...health(), status: "ok", checks: {} }))));
   admin.use("/api/v1/auth", createAuthRouter(auth, secret, mail));
   admin.use(requireUser(auth));
+  admin.use("/api/organizations", organizationRoutes(auth, mail));
   admin.use(async (req, res) => {
     try {
-      const ports = await pool.get(res.locals.user.id, true);
+      const ports = await pool.get(res.locals.organizationId, true);
+      req.headers["x-organization-id"] = res.locals.organizationId;
       proxy(req, res, ports.admin, req.originalUrl);
     } catch {
       res.status(503).json({ error: "Workspace is temporarily unavailable. Please retry." });

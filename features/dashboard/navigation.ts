@@ -11,6 +11,9 @@ export const groups = [
   { name: "Management", items: [
     { name: "Usage & costs", icon: "chart", slug: "usage" },
     { name: "API keys", icon: "key", slug: "api-keys" },
+    { name: "Team", icon: "settings", slug: "team" },
+    { name: "Activity", icon: "pulse", slug: "activity" },
+    { name: "Help", icon: "settings", slug: "help" },
     { name: "Diagnostics", icon: "pulse", slug: "diagnostics" },
     { name: "Account settings", icon: "settings", slug: "settings" },
   ] },

@@ -9,7 +9,7 @@ export async function POST(request: Request): Promise<Response> {
       { status: 403 },
     );
   try {
-    const raw = await request.text();
+    const raw = await limitedBody(request, 4096);
     if (raw.length > 4096)
       return Response.json(
         { error: "Request body is too large." },
@@ -21,12 +21,13 @@ export async function POST(request: Request): Promise<Response> {
         { error: input.error.issues[0].message },
         { status: 400 },
       );
-    await authRequest("signup", input.data);
+    const result = await authRequest("signup", input.data);
     return Response.json(
-      { success: true },
+      result,
       { status: 201, headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
+    if (error instanceof Error && error.message === "BodyTooLarge") return Response.json({ error: "Request body is too large." }, { status: 413 });
     if (error instanceof SyntaxError)
       return Response.json({ error: "Invalid request." }, { status: 400 });
     if (

@@ -1,4 +1,5 @@
 "use client";
+import { scopedFetch } from "@/app/components/api";
 import { useEffect, useState } from "react";
 import type { CallTraceView } from "../../lib/types";
 import { loadCallTrace } from "../../lib/call-trace";
@@ -21,7 +22,7 @@ export function useCallTrace(sid: string, resource: "calls" | "meetings" = "call
       try {
         const next = await loadCallTrace(
           async (query) => {
-            const response = await fetch(
+            const response = await scopedFetch(
               `/api/backend/${resource}/${encodeURIComponent(sid)}/trace?${query}`,
               { signal: controller.signal, cache: "no-store" },
             );

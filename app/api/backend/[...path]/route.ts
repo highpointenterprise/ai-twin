@@ -1,6 +1,6 @@
 import { limitedBody } from "@/lib/request-body";
 import { backendFetch, sameOrigin } from "@/lib/backend";
-import { backendSessionToken } from "@/lib/session";
+import { backendSessionToken, backendOrganizationHeaders } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,6 +12,9 @@ async function proxy(request: Request, { params }: { params: Promise<{ path: str
   }
   const token = await backendSessionToken();
   if (!token) return Response.json({ error: "Sign in to continue." }, { status: 401 });
+  const organizationHeaders = await backendOrganizationHeaders();
+  const expectedOrganization = request.headers.get("x-organization-id");
+  if (expectedOrganization && expectedOrganization !== organizationHeaders["X-Organization-ID"]) return Response.json({ error: "Your organization changed in another tab. Refresh this page before continuing." }, { status: 409 });
   const { path } = await params;
   if (!path.length || path.some((part) => !/^[a-zA-Z0-9_-]+$/.test(part)) || path[0] === "v1") {
     return Response.json({ error: "Not found." }, { status: 404 });
@@ -22,7 +25,7 @@ async function proxy(request: Request, { params }: { params: Promise<{ path: str
       ...(["numbers", "integrations", "whatsapp"].includes(path[0]) ? { signal: AbortSignal.timeout(55_000) }
         : path[0] === "voices" && path[1] === "preview" ? { signal: AbortSignal.timeout(25_000) } : {}),
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${token}`, ...organizationHeaders,
         ...(path[0] === "create-call" && request.headers.has("x-campaign-id") ? { "X-Campaign-Id": request.headers.get("x-campaign-id")! } : {}),
         ...(request.headers.has("idempotency-key") ? { "Idempotency-Key": request.headers.get("idempotency-key")! } : {}),
         ...(request.headers.has("content-type") ? { "Content-Type": request.headers.get("content-type")! } : {}),

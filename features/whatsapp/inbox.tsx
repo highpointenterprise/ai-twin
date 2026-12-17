@@ -1,4 +1,5 @@
 "use client";
+import { scopedFetch } from "@/app/components/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/app/components/api";
 import { whatsappSendSchema } from "@/lib/whatsapp";
@@ -9,7 +10,7 @@ export function WhatsAppHistory({ path, title, refreshKey = 0 }: { path: string;
   const load = useCallback(async (after = "") => {
     const version = ++generation.current; setBusy(true); setError("");
     try {
-      const response = await fetch(`/api/backend/whatsapp/${path}${path.includes("?") ? "&" : "?"}limit=50${after ? `&after=${encodeURIComponent(after)}` : ""}`, { cache: "no-store" });
+      const response = await scopedFetch(`/api/backend/whatsapp/${path}${path.includes("?") ? "&" : "?"}limit=50${after ? `&after=${encodeURIComponent(after)}` : ""}`, { cache: "no-store" });
       if (response.status === 401) { window.location.assign("/login"); return; }
       const data = await response.json(); if (!response.ok) throw new Error(data.error || "Unable to load history.");
       if (version !== generation.current) return;

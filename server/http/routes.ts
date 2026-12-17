@@ -1,3 +1,4 @@
+import { organizationPermissions } from "../organizations/permissions";
 import { callCostFiltersSchema } from "../billing/call-filters";
 import { liveSettings } from "../voice/settings";
 import { ApiError } from "../api/v1/http/errors";
@@ -204,7 +205,7 @@ const requireReady = (d: HttpDeps, agent: import("../../lib/types").AgentConfig)
 };
 export const createAdminApp = (
   d: HttpDeps,
-  auth: { router: Router; requireUser: RequestHandler },
+  auth: { router: Router; requireUser: RequestHandler; audit?: (user: import("../../lib/auth").AuthUser, action: string, item: string) => Promise<void> },
 ): Express => {
   const { store, registry, telephony, tools, contexts, traces } = d;
   const app = express();
@@ -224,6 +225,7 @@ export const createAdminApp = (
   }));
   app.get("/api/live/settings", (_req, res) => res.set("Cache-Control", "private, max-age=300").json(liveSettings()));
   app.use(express.json({ limit: "128kb" }));
+  app.use(organizationPermissions(id => store.get(id)));
   app.use(requestLog(traces, "admin"));
   app.use((req, res, next) => {
     void Promise.resolve(d.twilioSettings?.refresh()).then(() => next(), next);
@@ -372,7 +374,9 @@ export const createAdminApp = (
     handle(async (req, res) => {
       const input = agentInputSchema.parse(req.body);
       await tools.resolve(input.toolIds);
-      return res.status(201).json(await store.create(input));
+      const created = await store.create(input);
+      await auth.audit?.(res.locals.user, "assistant.created", created.id);
+      return res.status(201).json(created);
     }),
   );
   app.put(
@@ -380,7 +384,12 @@ export const createAdminApp = (
     handle(async (req, res) => {
       const input = agentInputSchema.parse(req.body);
       await tools.resolve(input.toolIds);
-      return res.json(await store.update(req.params.id, input));
+      const previous = await store.get(req.params.id);
+      const updated = await store.update(req.params.id, input);
+      const { assistantPermissions } = await import("../organizations/permissions");
+      const changes = assistantPermissions(agentInputSchema.parse(previous), input);
+      for (const changed of changes) await auth.audit?.(res.locals.user, changed === "prompts" ? "prompt.updated" : changed === "settings" ? "settings.updated" : "assistant.updated", updated.id);
+      return res.json(updated);
     }),
   );
   app.get(
@@ -396,16 +405,16 @@ export const createAdminApp = (
   app.post(
     "/api/tools",
     handle(async (req, res) =>
-      res.status(201).json(await tools.save(toolSchema.parse(req.body))),
+      { const saved = await tools.save(toolSchema.parse(req.body)); await auth.audit?.(res.locals.user, "tool.created", saved.id); res.status(201).json(saved); },
     ),
   );
   app.put(
     "/api/tools/:id",
     handle(async (req, res) => {
       await tools.get(req.params.id);
-      return res.json(
-        await tools.save(toolSchema.parse(req.body), req.params.id),
-      );
+      const saved = await tools.save(toolSchema.parse(req.body), req.params.id);
+      await auth.audit?.(res.locals.user, "tool.updated", saved.id);
+      return res.json(saved);
     }),
   );
   app.delete(
@@ -417,6 +426,7 @@ export const createAdminApp = (
           "Detach this tool from assistants before deleting it.",
         );
       await tools.delete(req.params.id);
+      await auth.audit?.(res.locals.user, "tool.deleted", req.params.id);
       return res.status(204).end();
     }),
   );

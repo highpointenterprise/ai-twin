@@ -40,10 +40,12 @@ test("account security, recovery, MFA, and tenant boundaries", { skip: !process.
   const account = (s: AuthSession, path = "", method = "GET", data?: unknown) => fetch(`${f.url}/api/v1/auth/account${path}`, { method, headers: { authorization: `Bearer ${s.token}`, "content-type": "application/json" }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
   const password = "A very strong test password";
   async function create(email: string) {
-    assert.equal((await post("signup", { name: "User", email, password })).status, 202);
-    const token = f.mail.at(-1)!.token;
-    assert.equal((await post("verify-email", { token })).status, 200);
-    const response = await post("login", { email, password }); assert.equal(response.status, 200); return await response.json() as AuthSession;
+    const signup = await post("signup", { name: "User", email, password });
+    assert.equal(signup.status, 202);
+    const { challengeId } = await signup.json();
+    const verificationCode = f.mail.at(-1)!.token;
+    const response = await post("verify-code", { challengeId, verificationCode });
+    assert.equal(response.status, 200); return await response.json() as AuthSession;
   }
   await t.test("sessions and profile mutations are scoped to the authenticated user", async () => {
     const a = await create("a@example.com"), b = await create("b@example.com");

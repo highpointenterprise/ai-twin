@@ -20,7 +20,7 @@ export async function page(req: Request, res: Response, collection: Collection<a
 }
 export function whatsappAdmin(service: WhatsAppService) {
   const r = Router();
-  r.use((_req, res, next) => { res.set("Cache-Control", "no-store"); if (res.locals.user?.id !== service.owner) { res.sendStatus(403); return; } next(); });
+  r.use((_req, res, next) => { res.set("Cache-Control", "no-store"); if ((res.locals.organizationId ?? res.locals.user?.id) !== service.owner) { res.sendStatus(403); return; } next(); });
   r.get("/status", handle(async (_req, res) => res.json(await service.status())));
   r.put("/guide", handle(async (req, res) => {
     const b = z.object({ step: z.number().int().min(0).max(whatsappGuide.length - 1), complete: z.boolean() }).strict().parse(req.body);

@@ -405,6 +405,7 @@ async function main(): Promise<void> {
   const adminApp = createAdminApp(deps, {
     router: createAuthRouter(authStore, env.AUTH_API_SECRET),
     requireUser: requireUser(authStore, env.WORKSPACE_USER_ID),
+    audit: (user, action, item) => authStore.organizations.audit(env.WORKSPACE_USER_ID, user, action, item),
   });
   adminApp.get("/metrics", (_req, res) => {
     void metrics.render().then((body) => res.type("text/plain; version=0.0.4").send(body));

@@ -1,3 +1,4 @@
+import { viewOnly } from "../lib/organizations";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -60,6 +61,7 @@ test("two real workspace workers reject cross-account resource IDs and keep lega
   };
   const auth = new AuthStore(db); await auth.initialize();
   const users = await Promise.all(["a", "b"].map(name => auth.signup({ name, email: `${name}@example.com`, password: "test-password-long" })));
+  const workspaceIds = users.map(u => u.id);
   await db.collection("users").updateMany({}, { $set: { emailVerifiedAt: new Date() } });
   const sessions = await Promise.all(users.map(u => auth.login(u.email, "test-password-long")));
   await db.collection("assistants").insertOne({ id: "legacy-assistant", orgId: "default", name: "Private legacy data" });
@@ -81,8 +83,8 @@ test("two real workspace workers reject cross-account resource IDs and keep lega
     admin.closeAllConnections(); pub.closeAllConnections(); admin.close(); pub.close();
     await pool.close(); s3.close();
     const redis = new Redis(process.env.TEST_REDIS_URL!);
-    for (const user of users) {
-      const identity = workspaceIdentity(user.id, base);
+    for (const id of workspaceIds) {
+      const identity = workspaceIdentity(id, base);
       await client.db(identity.database).dropDatabase();
       const keys = await redis.keys(`${identity.prefix}:*`); if (keys.length) await redis.del(...keys);
     }
@@ -155,6 +157,23 @@ test("two real workspace workers reject cross-account resource IDs and keep lega
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", "x-twilio-signature": signature }, body: new URLSearchParams(callback),
   })).status, 403);
   assert.equal((await calls.get("CA-private-a"))!.status, "connected");
+  const membership = await auth.organizations.invite(users[0].id, users[0], { email: users[1].email, ...viewOnly(), allOwned: false });
+  await auth.organizations.accept(users[1], membership.token);
+  const memberRequest = (path: string, method = "GET", body?: unknown) => fetch(url + path, { method, headers: { Authorization: `Bearer ${sessions[1]!.token}`, "X-Organization-ID": users[0].id, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const shared = await memberRequest("/api/agents"); assert.equal(shared.status, 200); const sharedAgent = (await shared.json())[0]; assert.equal(sharedAgent.id, agent.id);
+  assert.equal((await memberRequest(`/api/agents/${agent.id}`, "PUT", agent)).status, 403);
+  assert.equal((await memberRequest(`/api/agents/${agent.id}`, "PUT", { ...agent, systemPrompt: "unauthorized" })).status, 403);
+  assert.equal((await memberRequest("/api/create-call", "POST", {})).status, 403);
+  const limited = viewOnly(); limited.permissions.prompts = true;
+  await auth.organizations.updateMember(users[0].id, users[0], users[1].id, limited);
+  assert.equal((await memberRequest(`/api/agents/${agent.id}`, "PUT", { ...sharedAgent, systemPrompt: "Authorized prompt" })).status, 200);
+  assert.equal((await memberRequest(`/api/agents/${agent.id}`, "PUT", { ...sharedAgent, systemPrompt: "Authorized prompt", voiceMode: sharedAgent.voiceMode === "live" ? "classic" : "live" })).status, 403);
+  await auth.organizations.updateMember(users[0].id, users[0], users[1].id);
+  assert.equal((await memberRequest("/api/agents")).status, 403);
+  const extra = await auth.organizations.create(users[0], { name: "Second organization", billingEmail: users[0].email }); workspaceIds.push(extra.id);
+  const emptyOrganization = await fetch(url + "/api/agents", { headers: { Authorization: `Bearer ${sessions[0]!.token}`, "X-Organization-ID": extra.id } });
+  assert.equal(emptyOrganization.status, 200); assert.deepEqual(await emptyOrganization.json(), []);
+  assert.equal((await (await req(0, "/api/agents")).json())[0].id, agent.id);
   const ports = await pool.get(users[0].id, false);
-  assert.equal((await fetch(`http://127.0.0.1:${ports.admin}/api/agents`, { headers: { Authorization: `Bearer ${sessions[1]!.token}` } })).status, 401);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.admin}/api/agents`, { headers: { Authorization: `Bearer ${sessions[1]!.token}` } })).status, 403);
 });
